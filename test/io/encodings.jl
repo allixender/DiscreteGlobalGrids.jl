@@ -179,6 +179,33 @@ end
         declared_length=n)
     @test collect(fromranked) == collect(fromstepped)
     @test_throws ArgumentError Encodings.idranges(grid, ids; merge=:maximal)
+
+    # Structural adjacency carries across digit rollovers and base cells and
+    # stops at a phantom only. Each base cell's pentagon chain deletes one block
+    # of slots per level, so the whole earth is 12L + 1 runs: the rule of the
+    # Python writer, and far fewer rows than `:step` for the same guarantee.
+    monoed = Encodings.idranges(grid, ids; merge=:mono)
+    monolength(i) = Encodings.idcount_between(grid, monoed[i, 1], monoed[i, 2])
+    monostructural(i) = searchsortedlast(structural, monoed[i, 2]) -
+                        searchsortedfirst(structural, monoed[i, 1]) + 1
+    @test size(monoed, 1) == 12L + 1
+    @test sum(monolength, axes(monoed, 1)) == n
+    @test maximum(monolength, axes(monoed, 1)) > 7
+    @test all(i -> monostructural(i) == monolength(i), axes(monoed, 1))
+    @test collect(Encodings.cellaxis(Encodings.RangesEncoding(), grid, monoed;
+        declared_length=n)) == collect(fromranked)
+
+    # `idslot` is the position among the well-formed digit strings, phantoms
+    # counted, where `idrank` is the position among the cells.
+    @test all(k -> Encodings.idslot(grid, structural[k]) == k - 1, eachindex(structural))
+
+    # Where every id is a cell there is one number line, and `:mono` is `:rank`.
+    hp = levelgrid(HEALPixSystem(), 2)
+    hids = [Encodings.idselect(hp, r) for r in [0:9; 20:29; 31:31]]
+    @test all(x -> Encodings.idslot(hp, x) == Encodings.idrank(hp, x), hids)
+    @test Encodings.idranges(hp, hids; merge=:mono) ==
+          Encodings.idranges(hp, hids; merge=:rank)
+    @test size(Encodings.idranges(hp, hids; merge=:mono), 1) == 3
 end
 
 @testset "write eligibility and range construction" begin

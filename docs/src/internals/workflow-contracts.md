@@ -297,7 +297,7 @@ to say about a two-dimensional store.
 
 dggwrite(dest, stack_or_array; encoding = :auto,
              conventions = DEFAULT_WRITE_CONVENTIONS, chunks = :auto,
-             merge = :step, chunk_target = DEFAULT_CHUNK_TARGET) -> dest
+             merge = :mono, chunk_target = DEFAULT_CHUNK_TARGET) -> dest
 
 Write a `DimStack` or `DimArray` over a cell axis to a **Zarr v2 directory
 store**, consolidated metadata included. `dest` is a local path or an open
@@ -312,11 +312,16 @@ this package's way of saying the axis is still sorted, unique and at one level;
     otherwise. `:dense` is the interop escape for readers that cannot expand
     ranges, `:ranges` forces the compact form, and `:implicit` writes no cell
     coordinate at all — the index is the cell — which needs a whole level.
-  - `merge = :step` merges only ids adjacent as integers, so no interval can
-    enclose an id that names no cell — what a structural-count reader needs, and
-    what the published IGEO7 range stores hold. `merge = :rank` merges runs of
-    consecutive CELLS instead, giving the fewest rows, and is read back correctly
-    only by a rank-aware reader such as this package; see `idranges`.
+  - `merge = :mono` merges ids adjacent on the grid's structural number line,
+    so no interval can enclose an id that names no cell and a run is as long as
+    the cells allow. This is the rule of the Python IGEO7 writer and what the
+    published IGEO7 range stores hold. `merge = :step` merges only ids adjacent
+    as integers, which is as safe and costs many more rows, because a run then
+    ends at every digit rollover. `merge = :rank` merges runs of consecutive
+    CELLS, giving the fewest rows, and is read back correctly only by a
+    rank-aware reader such as this package; see `idranges`.
+  - a floating point layer declares `NaN` as its fill value; the cell
+    coordinate and the sidecar declare none.
   - `chunks = :auto` groups whole coarse-ancestor subtree runs into chunks of
     about `chunk_target` elements; an integer is a fixed chunk length in CELLS.
     See `WriteChunkPlan` for what that guarantees and what it only aims at.

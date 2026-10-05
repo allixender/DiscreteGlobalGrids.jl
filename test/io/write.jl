@@ -147,10 +147,12 @@ else
         DGG.dggwrite(path, demostack())
         g = Zarr.zopen(path)
 
-        # Written under the default `:step` rule: a run breaks at every digit
-        # rollover, so each of the 21 level-2 sibling sets in these three subtrees
-        # is its own row. `merge = :rank` would make the same cells one row.
-        @test size(g["cell_id_ranges"]) == (2, 21)   # store shape (21, 2)
+        # Written under the default `:mono` rule: a run crosses digit rollovers
+        # and ends where the next numeral is not in the axis. The subtrees under
+        # digits 1, 3 and 4 are therefore two runs, because digit 2 is base cell
+        # 0's deleted digit. `:step` would write 21 rows, one per level-2
+        # sibling set, and `:rank` one.
+        @test size(g["cell_id_ranges"]) == (2, 2)   # store shape (2, 2)
         R = rows(g["cell_id_ranges"])
         grid = levelgrid(SYS, LEVEL)
         axis = DGG.cellaxis(DGG.RangesEncoding(), grid, R; declared_length=NCELL)
@@ -470,6 +472,60 @@ else
             @test_throws ArgumentError DGG.dggwrite(dest("merge_$enc.zarr"),
                 demostack(); encoding=enc, merge=:middle)
         end
+    end
+
+    @testset "merge = :mono is the Python writer's rule, and the default" begin
+        # Ranks 0:60 of level 4 lie on base cell 0's pentagon chain: the ids
+        # under its deleted digit name no cell and sit between cells that are
+        # consecutive by rank. `:rank` runs straight over them, `:step` stops at
+        # every digit rollover as well, and `:mono` stops at the phantoms alone.
+        # Kills a `:mono` that is `:rank` under another name, and a default that
+        # is still `:step`.
+        grid = levelgrid(SYS, 4)
+        ids = [DGG.idselect(grid, r) for r in 0:60]
+        A = DD.DimArray(Float32.(1:length(ids)),
+            Cells(CellLookup(CellVector(SYS, 4, Z7Cell.(ids)))); name=:v)
+        written(; kw...) = rows(Zarr.zopen(
+            DGG.dggwrite(dest("m.zarr"), A; kw...))["cell_id_ranges"])
+        Rrank, Rstep, Rmono = written(merge=:rank), written(merge=:step),
+        written(merge=:mono)
+
+        @test size(Rrank, 1) == 1
+        @test size(Rrank, 1) < size(Rmono, 1) < size(Rstep, 1)
+        slots(R, i) = Int(DGG.idslot(grid, R[i, 2]) - DGG.idslot(grid, R[i, 1])) + 1
+        cells(R, i) = DGG.idcount_between(grid, R[i, 1], R[i, 2])
+        # A structural-count reader is right about every `:mono` interval and
+        # wrong about the `:rank` one, and a `:mono` run outlives a sibling set.
+        @test all(i -> slots(Rmono, i) == cells(Rmono, i), 1:size(Rmono, 1))
+        @test slots(Rrank, 1) > cells(Rrank, 1)
+        @test maximum(i -> cells(Rmono, i), 1:size(Rmono, 1)) > 7
+        @test written() == Rmono
+        for R in (Rrank, Rstep, Rmono)
+            @test collect(DGG.cellaxis(DGG.RangesEncoding(), grid, R;
+                declared_length=length(ids))) == Z7Cell.(ids)
+        end
+    end
+
+    @testset "a floating point layer declares NaN as its fill value" begin
+        # What the Python writers declare, and what a reader takes for "no data
+        # here". Integers have no NaN, and a fill value on the ids makes xarray
+        # read them as masked floats. Kills a writer that declares none, and one
+        # that declares it everywhere.
+        src = DD.DimStack((elevation=copy(ELEV), slope=Float64.(SLOPE),
+                count=Int32.(1:NCELL)), (Cells(LOOKUP),))
+        path = DGG.dggwrite(dest("fill.zarr"), src)
+        g = Zarr.zopen(path)
+        @test isnan(g["elevation"].metadata.fill_value)
+        @test isnan(g["slope"].metadata.fill_value)
+        @test g["count"].metadata.fill_value === nothing
+        @test g["cell_id_ranges"].metadata.fill_value === nothing
+        @test g[MANIFEST].metadata.fill_value === nothing
+        # The values and their types are untouched by the declaration.
+        st = dggread(path)
+        @test eltype(parent(st[:elevation])) === Float32
+        @test eltype(parent(st[:slope])) === Float64
+        @test collect(parent(st[:elevation])) == ELEV
+        @test collect(parent(st[:count])) == 1:NCELL
     end
 
     @testset "the producer's attributes ride through to disk" begin

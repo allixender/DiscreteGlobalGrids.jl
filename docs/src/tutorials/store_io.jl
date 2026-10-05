@@ -146,10 +146,13 @@ size(Zarr.zopen(path)["cell_id_ranges"], 2)
 #
 # | `merge` | A run is | Rows | Read back correctly by |
 # |---|---|---|---|
-# | `:step` (default) | ids adjacent as integers | more (91 here) | any reader that counts ids, grid-aware or not |
+# | `:mono` (default) | ids adjacent on the structural number line | few (4 here) | any reader that counts ids, grid-aware or not; the rule of the Python IGEO7 writer |
+# | `:step` | ids adjacent as integers | most (91 here) | the same readers |
 # | `:rank` | consecutive cells | fewest (1 here) | a rank-aware reader such as this package |
 #
-# This axis is a single run of consecutive cells, so under `:rank` it is one row:
+# The first root cell is a pentagon, whose deleted digit leaves ids that name no
+# cell; `:mono` ends a run at each of them. Under `:rank` the axis is a single
+# run of consecutive cells, so it is one row:
 
 ranks = DGG.dggwrite(joinpath(mktempdir(), "ranks.zarr"), cube; chunks = 128,
                      merge = :rank)

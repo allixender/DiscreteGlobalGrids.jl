@@ -74,7 +74,7 @@ const Cube = Union{DD.AbstractDimArray,DD.AbstractDimStack}
 """
     dggwrite(dest, stack_or_array; encoding = :auto,
              conventions = DEFAULT_WRITE_CONVENTIONS, chunks = :auto,
-             merge = :step, chunk_target = DEFAULT_CHUNK_TARGET,
+             merge = :mono, chunk_target = DEFAULT_CHUNK_TARGET,
              target = nothing) -> dest
 
 Zarr v2 implementation of `dggwrite`, including consolidated metadata.
@@ -163,15 +163,15 @@ end
 # ===========================================================================
 
 function _write(identifier, opengroup, src; encoding=:auto,
-    conventions=DEFAULT_WRITE_CONVENTIONS, chunks=:auto, merge::Symbol=:step,
+    conventions=DEFAULT_WRITE_CONVENTIONS, chunks=:auto, merge::Symbol=:mono,
     chunk_target::Integer=DEFAULT_CHUNK_TARGET, target::Union{Nothing,Symbol}=nothing)
 
     # Both keywords are checked whatever the encoding: `merge` only reaches the
     # ranges coordinate and `chunk_target` only the automatic plan, but a
     # misspelling is a misspelling and silently doing something else is how a
     # store of tens of millions of cells ends up with one chunk per cell.
-    merge in (:rank, :step) || throw(ArgumentError(
-        "the ranges merge rule is `:rank` or `:step`, not $(repr(merge))"))
+    merge in (:mono, :rank, :step) || throw(ArgumentError(
+        "the ranges merge rule is `:mono`, `:rank` or `:step`, not $(repr(merge))"))
     chunk_target >= 1 || throw(ArgumentError(
         "chunk_target counts the elements of a chunk and is at least one, " *
         "not $chunk_target"))
@@ -219,7 +219,8 @@ function _write(identifier, opengroup, src; encoding=:auto,
         group = opengroup(snapshot.attrs, String[a.entry.name for a in arrays])
         for a in arrays
             z = Zarr.zcreate(a.entry.eltype, group, a.entry.name,
-                reverse(a.entry.shape)...; chunks=a.chunks, attrs=a.entry.attrs)
+                reverse(a.entry.shape)...; chunks=a.chunks, attrs=a.entry.attrs,
+                _fillvalue(a)...)
             _fill!(z, a.source, first(a.chunks))
         end
         Zarr.consolidate_metadata(group)
@@ -558,6 +559,14 @@ struct CellStream{A,P}
     celldim::Int
     perm::P
 end
+
+# A floating point LAYER declares NaN as its fill value, which is what the
+# Python writers declare and what a reader takes for "no data here". The
+# coordinate, the dimension values and the manifest declare none: under Zarr v2
+# xarray reads a fill value as a mask and would promote integer ids to floats.
+_fillvalue(::ArrayWrite) = (;)
+_fillvalue(a::ArrayWrite{<:CellStream}) = a.entry.eltype <: AbstractFloat ?
+    (fill_value=convert(a.entry.eltype, NaN), fill_as_missing=false) : (;)
 
 # The coordinate, the dimension values and the manifest go over in one piece.
 _fill!(z, values::AbstractArray, chunklength::Int) =

@@ -211,6 +211,7 @@ DiscreteGlobalGrids.write_eligible
 DiscreteGlobalGrids.encodingname
 DiscreteGlobalGrids.idrank
 DiscreteGlobalGrids.idselect
+DiscreteGlobalGrids.idslot
 DiscreteGlobalGrids.idcount_between
 DiscreteGlobalGrids.idvalid
 DiscreteGlobalGrids.idcell

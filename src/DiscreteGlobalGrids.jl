@@ -207,7 +207,7 @@ include("io/chunked_lookup.jl")
 
 using .Encodings: CellEncoding, DenseEncoding, RangesEncoding, ImplicitEncoding,
     ENCODING_REGISTRY, encodingname, register_encoding!, cellaxis,
-    idrank, idselect, idcount_between, idvalid, idcell, idtype,
+    idrank, idselect, idcount_between, idvalid, idcell, idtype, idslot,
     idranges, write_eligible, validate_ranges
 using .ChunkedLookups: ChunkManifest, nchunks, chunkof, chunkbounds,
     ChunkedCellVector, axisindex, chunkmanifest, ChunkedCellLookup

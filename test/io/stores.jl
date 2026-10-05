@@ -217,16 +217,17 @@ end
     @test collect(DD.lookup(stepped[:elevation], Cells)) == CELLS
 end
 
-@testset "a write that names no merge rule is step-merged" begin
-    # The default is interop, not compactness: a caller who names no rule gets
-    # the intervals a structural-count reader also counts correctly, which is
-    # what the published stores hold. Kills a default of `:rank`, which for these
-    # cells writes 3 rows enclosing ids that name no cell — same cube, but only
-    # for a reader that expands an interval by rank.
+@testset "a write that names no merge rule is mono-merged" begin
+    # The default is the rule of the published stores: runs on the structural
+    # number line, which a structural-count reader counts correctly and which
+    # needs far fewer rows than `:step`. These cells lie off the pentagon
+    # chains, so no run meets an id that names no cell and the rows are the
+    # three `:rank` writes; the write suite has the axis that tells those two
+    # apart. Kills a default of `:step`, which writes 24 rows for these cells.
     c = corpus()
     @test Zarr.zopen(c.default)["cell_id_ranges"][:, :] ==
-          Zarr.zopen(c.step)["cell_id_ranges"][:, :]
-    @test size(Zarr.zopen(c.default)["cell_id_ranges"], 2) == 24
+          Zarr.zopen(c.ranges)["cell_id_ranges"][:, :]
+    @test size(Zarr.zopen(c.default)["cell_id_ranges"], 2) == 3
     sametwin(dggread(c.dense), dggread(c.default))
 end
 

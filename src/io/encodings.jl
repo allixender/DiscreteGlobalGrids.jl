@@ -42,7 +42,7 @@ import ..DGGSFormatError
 
 export CellEncoding, DenseEncoding, RangesEncoding, ImplicitEncoding
 export ENCODING_REGISTRY, encodingname, register_encoding!
-export idrank, idselect, idcount_between, idvalid, idcell, idtype, idlevel
+export idrank, idselect, idcount_between, idvalid, idcell, idtype, idlevel, idslot
 export idranges, write_eligible, validate_ranges, cellaxis, storedid
 
 # ===========================================================================
@@ -99,6 +99,20 @@ The generic implementation is the rank difference, and is correct for any grid
 that implements [`idrank`](@ref).
 """
 function idcount_between end
+
+"""
+    idslot(grid::AbstractGrid, id::Integer) -> Integer
+
+The position of a cell id on the grid's structural number line: the line on
+which the children of one parent are consecutive and every subtree is one
+aligned block, whether or not each position names a cell.
+
+The default is [`idrank`](@ref), which is that line wherever every well-formed
+id is a cell (HEALPix nested). Z7 differs: a pentagon's deleted digit leaves
+positions that name nothing, and the line that counts them is the one the
+Python IGEO7 tooling chunks, coarsens and merges ranges on.
+"""
+idslot(grid::AbstractGrid, id::Integer) = idrank(grid, id)
 
 """
     idvalid(grid::AbstractGrid, id::Integer) -> Bool
@@ -266,6 +280,8 @@ end
 
 # The package's own inverse-rank walk is this level's select, one-based.
 idselect(grid::_Z7Grid, r::Integer) = IGeo7.index_to_cell(Int(r) + 1, grid.level)
+
+idslot(::_Z7Grid, id::Integer) = IGeo7.z7_to_mono(UInt64(id))
 
 idvalid(grid::_Z7Grid, id::Integer) =
     id >= 0 && IGeo7.is_valid_z7(UInt64(id)) &&
@@ -466,23 +482,31 @@ row per run. `merge` chooses what counts as a run:
     well-formed digit strings rather than cells gets the same answer. It costs
     rows: the whole res-3 earth is 504 runs of at most 7 cells this way, and one
     single run the other.
+  - `:mono` — runs of ids ADJACENT ON THE STRUCTURAL NUMBER LINE
+    ([`idslot`](@ref)): each id is the next numeral after the one before, digit
+    rollovers included. A run ends only where a cell is absent or an id names
+    nothing, so no interval spans a phantom and a run is as long as the cells
+    allow: 37 runs for the whole res-3 earth.
 
-Both encode the same axis, and [`cellaxis`](@ref) reads either back to it. The
-difference is interop: `:step` is what a structural-count reader needs, and what
-the published IGEO7 range stores hold.
+All three encode the same axis, and [`cellaxis`](@ref) reads any of them back
+to it. The difference is interop and size. A reader that counts well-formed
+digit strings rather than cells is right about `:step` and `:mono` intervals
+and overcounts `:rank` ones. `:mono` is the rule of the Python IGEO7 writer and
+what the published IGEO7 range stores hold; `:step` describes the same cells in
+many more rows. Where every id is a cell, `:mono` and `:rank` are one rule.
 
 Throws a `DGGSFormatError` when `ids` is not [`write_eligible`](@ref) for
 [`RangesEncoding`](@ref).
 
 !!! note "Runs across a pentagon's deleted branch"
     Under `:rank` a structural-count reader overcounts an interval by the
-    phantoms inside it — 4 116 against 3 432 on the whole res-3 level. The three
-    published IGEO7 range stores contain no such interval, because they lie off
-    the pentagon chains entirely.
+    phantoms inside it — 4 116 against 3 432 on the whole res-3 level. The
+    published IGEO7 range stores contain no such interval: their writer merges
+    on the structural number line, where a phantom always ends a run.
 """
 function idranges(grid::AbstractGrid, ids::AbstractVector; merge::Symbol=:rank)
-    merge in (:rank, :step) || throw(ArgumentError(
-        "the ranges merge rule is `:rank` or `:step`, not $(repr(merge))"))
+    merge in (:mono, :rank, :step) || throw(ArgumentError(
+        "the ranges merge rule is `:mono`, `:rank` or `:step`, not $(repr(merge))"))
     write_eligible(RangesEncoding(), grid, ids) || throw(DGGSFormatError(
         check=:not_range_eligible, declared=level(grid),
         detail="ranges encoding needs sorted, unique cell ids from level $(level(grid))."))
@@ -497,7 +521,8 @@ function idranges(grid::AbstractGrid, ids::AbstractVector; merge::Symbol=:rank)
     for k in 2:length(ids)
         x = _rawid(grid, ids[k])
         r = idrank(grid, x)
-        run = r == rank + 1 && (unit === nothing || x - previous == unit)
+        run = r == rank + 1 && (unit === nothing || x - previous == unit) &&
+              (merge !== :mono || idslot(grid, x) == idslot(grid, previous) + 1)
         run || (push!(stops, previous); push!(starts, x))
         previous = x
         rank = r
