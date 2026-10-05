@@ -225,13 +225,27 @@ function assemble(group, snap, desc, names, vars, lazy, validate, samples)
             name=Symbol(name), metadata=deepcopy(entry.attrs))
     end
 
+    notes = DiscreteGlobalGrids.warn_parameter_notes(
+        DiscreteGlobalGrids.parameter_notes(desc, DiscreteGlobalGrids.system(grid);
+            ownwriter=ownmanifest(snap)), snap.identifier)
+
     metadata = Dict{String,Any}(
         "source" => snap.identifier,
         "conventions" => names,
         "encoding" => encodingname(desc.encoding),
         "attrs" => deepcopy(snap.attrs),
-        "description" => desc)
+        "description" => desc,
+        "parameter_notes" => notes)
     return DD.DimStack(NamedTuple{Tuple(Symbol.(selected))}(Tuple(layers)); metadata)
+end
+
+# Whether the store carries a chunk manifest this package wrote, whatever its
+# geometry: here the marker is asked who wrote the store, not whether to trust it.
+function ownmanifest(snap)
+    return any(snap.arrays) do a
+        marker = get(a.attrs, MANIFEST_MARKER, nothing)
+        marker isa AbstractDict && get(marker, "writer", nothing) == MANIFEST_WRITER
+    end
 end
 
 # --- the grid ---------------------------------------------------------------

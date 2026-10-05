@@ -105,10 +105,18 @@ else
             arrays=arrays)
     end
 
+    # What IGEO7 is defined with, written out rather than asked of the package:
+    # these are the values a store has to carry, whatever the code calls them.
+    const IGEO7_ORIENTATION = DGG.GridOrientation(vert0_lon=11.2, vert0_lat=58.28252559,
+        vert0_azimuth=0.0, rotation_pattern="alternating_cw_odd_ccw_even")
+    const WGS84 = DGG.Ellipsoid(name="wgs84", semi_major_axis=6378137.0,
+        inverse_flattening=298.257223563)
+
     described(enc, coordinate) = DGG.StoreDescription(gridname="igeo7",
         system=SYS, idscheme=:z7int, level=LEVEL, encoding=enc,
         coordinate=coordinate, spatial_dimension="cell_ids",
-        variables=["elevation", "slope"])
+        variables=["elevation", "slope"], orientation=IGEO7_ORIENTATION,
+        ellipsoid=WGS84, geodetic_conversion=true)
 
     @testset "an eligible axis is written as ranges and reads back as itself" begin
         # The fixpoint: attrs -> description must return the description the
@@ -198,6 +206,53 @@ else
         @test g.attrs["dggs"]["compression"] == "none"
         @test describe_store(handsnapshot(path)) ==
               described(DGG.DenseEncoding(), "cell_ids")
+    end
+
+    @testset "the grid parameters the system fixes are on disk" begin
+        # Kills a writer that leaves an `igeo7` store silent about its placement
+        # and its datum: a Python reader opens that store at its own defaults,
+        # and nothing later can tell it from one written at another placement.
+        for (enc, coordinate) in ((:dense, "cell_ids"), (:ranges, "cell_id_ranges"))
+            g = Zarr.zopen(DGG.dggwrite(dest("params_$enc.zarr"), demostack();
+                encoding=enc, chunks=50))
+            dggs = g.attrs["dggs"]
+            @test dggs["dggs_vert0_lon"] == 11.2
+            @test dggs["dggs_vert0_lat"] == 58.28252559
+            @test dggs["dggs_vert0_azimuth"] == 0.0
+            @test dggs["rotation_pattern"] == "alternating_cw_odd_ccw_even"
+            # The schema-valid spelling of the axis key.
+            @test Dict{String,Any}(dggs["ellipsoid"]) == Dict{String,Any}(
+                "name" => "wgs84", "semi_major_axis" => 6378137.0,
+                "inverse_flattening" => 298.257223563)
+            # The flat half is exactly `IGEO7Info`'s fields: xdggs forwards
+            # every other key as a keyword, so an ellipsoid here would break it.
+            @test Set(keys(g[coordinate].attrs)) == Set(["_ARRAY_DIMENSIONS",
+                "grid_name", "level", "igeo7_dggs_vert0_lon",
+                "igeo7_wgs84_geodetic_conversion"])
+            @test g[coordinate].attrs["igeo7_dggs_vert0_lon"] == 11.2
+            @test g[coordinate].attrs["igeo7_wgs84_geodetic_conversion"] === true
+        end
+
+        # A system that fixes no parameters stamps none, as before.
+        hsys = HEALPixSystem()
+        hgrid = levelgrid(hsys, 2)
+        hcells = [cellindex(hgrid, i) for i in 1:ncells(hgrid)]
+        tas = DD.DimArray(Float32.(1:length(hcells)),
+            (Cells(CellLookup(CellVector(hsys, 2, hcells))),); name=:tas)
+        dggs = Zarr.zopen(DGG.dggwrite(dest("healpix.zarr"), tas)).attrs["dggs"]
+        @test !haskey(dggs, "ellipsoid")
+        @test !haskey(dggs, "dggs_vert0_lon")
+
+        # The standard ISEA placement has no store name of its own, so it is
+        # refused by name rather than written as `igeo7`.
+        isea = DD.DimStack((elevation=copy(ELEV),),
+            (Cells(CellLookup(CellVector(DGG.ISEA7HSystem(), LEVEL, CELLS))),))
+        err = try
+            DGG.dggwrite(dest("isea7h.zarr"), isea)
+        catch e
+            e
+        end
+        @test err isa DGGSFormatError && err.check === :unknown_grid_name
     end
 
     @testset "a cell axis that is not canonical is refused" begin
@@ -666,9 +721,15 @@ else
             encoding=:dense) isa String
 
         # IGEO7 is readable through the xdggs-dggrid4py plugin, whose grid-info
-        # fields are what the xdggs convention stamps for it.
-        @test Zarr.zopen(DGG.dggwrite(dest("igeo7.zarr"), demostack();
-            target=:xdggs))["cell_ids"][:] == rawid.(CELLS)
+        # fields are what the xdggs convention stamps for it, placement and
+        # conversion flag included.
+        zi = Zarr.zopen(DGG.dggwrite(dest("igeo7.zarr"), demostack();
+            target=:xdggs))["cell_ids"]
+        @test zi[:] == rawid.(CELLS)
+        @test Dict{String,Any}(zi.attrs) == Dict{String,Any}(
+            "_ARRAY_DIMENSIONS" => ["cell_ids"], "grid_name" => "igeo7",
+            "level" => LEVEL, "igeo7_dggs_vert0_lon" => 11.2,
+            "igeo7_wgs84_geodetic_conversion" => true)
 
         # A grid no xdggs reader registers is refused before the group exists.
         # Kills a target check that never runs: both shipped grids are

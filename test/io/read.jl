@@ -162,8 +162,8 @@ exception and rewrites the table itself â€” as Julia holds it, `(2, n_chunks)` â
 and `T` the integer width it is written at.
 """
 function manifest_store(dir; name, ids=IDS, chunk=COORD_CHUNK,
-    marker=d(), drop=String[], rows=identity, T=UInt64)
-    path = dense_store(dir; name=name, ids=ids)
+    marker=d(), drop=String[], rows=identity, T=UInt64, group=dggs_attrs())
+    path = dense_store(dir; name=name, ids=ids, group=group)
     n = length(ids)
     nc = cld(n, chunk)
     table = rows(permutedims(hcat(UInt64[ids[(c-1)*chunk+1] for c in 1:nc],
@@ -671,6 +671,83 @@ end
         @test err.check === :level_disagreement
         @test occursin("lying.zarr", err.store)
         @test err.conventions == ["zarr-conventions/dggs", "xdggs"]
+    end
+end
+
+# ---------------------------------------------------------------------------
+# Grid parameters: compared with the name, never applied
+# ---------------------------------------------------------------------------
+
+@testset "a store's grid parameters are compared with its name" begin
+    mktempdir() do dir
+        igeo7(st) = DGG.system(DD.lookup(st[:elevation], Cells)) == IGeo7System()
+
+        # As the Python tooling writes it: vertex 0 at 11.2 and the conversion
+        # flag. That is what `igeo7` means, so nothing is said.
+        agreeing = dense_store(dir; name="agree.zarr",
+            coord=merge(adims("cell_ids"), xdggs_attrs(),
+                d("igeo7_wgs84_geodetic_conversion" => true)))
+        st = @test_logs dggread(agreeing)
+        @test DD.metadata(st)["parameter_notes"] == String[]
+        @test igeo7(st)
+
+        # The same name over another placement. The cells are still read by the
+        # name -- a reader that rotated the grid to suit the store would make
+        # one id mean two places -- and the caller is told which key and by how
+        # much. Kills a reader that parses the key and drops it.
+        group = dggs_attrs()
+        group["dggs"]["dggs_vert0_lon"] = 11.25
+        east = dense_store(dir; name="east.zarr", group=group)
+        st = @test_logs (:warn, r"dggs_vert0_lon.*11\.25.*11\.2 for IGeo7System"s) dggread(east)
+        notes = DD.metadata(st)["parameter_notes"]
+        @test length(notes) == 1
+        @test occursin("dggs_vert0_lon", only(notes))
+        @test igeo7(st)
+        @test collect(DD.lookup(st[:elevation], Cells)) == CELLS
+
+        # A store that declines the latitude conversion, on a sphere: two keys,
+        # two sentences, one warning.
+        group = dggs_attrs()
+        group["dggs"]["ellipsoid"] = d("name" => "sphere", "radius" => 6370997.0)
+        spherical = dense_store(dir; name="sphere.zarr", group=group,
+            coord=merge(adims("cell_ids"), xdggs_attrs(),
+                d("igeo7_wgs84_geodetic_conversion" => false)))
+        st = @test_logs (:warn, r"ellipsoid\.radius.*igeo7_wgs84_geodetic_conversion"s) dggread(spherical)
+        @test length(DD.metadata(st)["parameter_notes"]) == 2
+
+        # A store that says nothing about its parameters is what its name says.
+        group = dggs_attrs()
+        delete!(group["dggs"], "dggs_vert0_lon")
+        silent = dense_store(dir; name="silent.zarr", group=group)
+        st = @test_logs dggread(silent)
+        @test DD.metadata(st)["parameter_notes"] == String[]
+
+        # Unless this package wrote it. Before it stamped parameters, its
+        # `igeo7` stores held cells selected at the standard ISEA placement on
+        # the authalic sphere, and the writer mark with the silence is the only
+        # trace of that. Kills a reader that opens such a store as IGEO7 data
+        # without a word.
+        group = dggs_attrs()
+        delete!(group["dggs"], "dggs_vert0_lon")
+        legacy = manifest_store(dir; name="legacy.zarr", group=group)
+        st = @test_logs (:warn, r"before it stamped grid parameters.*ISEA7HSystem"s) dggread(legacy)
+        @test length(DD.metadata(st)["parameter_notes"]) == 1
+        @test igeo7(st)
+
+        # ...and the remedy the warning names opens it in its own frame, silently.
+        desc = StoreDescription(DD.metadata(st)["description"];
+            system=DGG.ISEA7HSystem())
+        own = @test_logs dggread(legacy; description=desc)
+        @test DGG.system(DD.lookup(own[:elevation], Cells)) == DGG.ISEA7HSystem()
+        @test collect(DD.lookup(own[:elevation], Cells)) == CELLS
+        @test DD.metadata(own)["parameter_notes"] == String[]
+
+        # A store written now carries its parameters and reads back silently.
+        written = joinpath(dir, "written.zarr")
+        dggwrite(written, cube())
+        st = @test_logs dggread(written)
+        @test DD.metadata(st)["parameter_notes"] == String[]
+        @test DD.metadata(st)["description"].geodetic_conversion === true
     end
 end
 

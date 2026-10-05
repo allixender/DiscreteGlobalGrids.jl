@@ -109,6 +109,44 @@ end
     @test all(isnan, z[:, 200])
 end
 
+@testset "the grid parameters ride in the dggs object" begin
+    # The layout writes its own `dggs` object, so the placement and the datum
+    # `igeo7` stands for have to be stamped here as well as in the cell layout.
+    path = dest("params.zarr")
+    dggwrite(path, democube(HEXCOLS); layout=:subzones, ancestor_level=ANCESTOR)
+    dggs = Zarr.zopen(path).attrs["dggs"]
+    @test dggs["dggs_vert0_lon"] == 11.2
+    @test dggs["dggs_vert0_lat"] == 58.28252559
+    @test dggs["dggs_vert0_azimuth"] == 0.0
+    @test dggs["ellipsoid"]["semi_major_axis"] == 6378137.0
+    @test dggs["ellipsoid"]["inverse_flattening"] == 298.257223563
+
+    stack = @test_logs dggread(path)
+    @test DD.metadata(stack)["parameter_notes"] == String[]
+
+    # The same store as this package wrote it before the stamp: no parameter
+    # keys, the layout's own writer mark. Its cells were selected at the
+    # standard ISEA placement, and the reader says so.
+    bare = dest("legacy.zarr")
+    g = Zarr.zopen(dggwrite(bare, democube(HEXCOLS); layout=:subzones,
+        ancestor_level=ANCESTOR), "w")
+    for key in ("dggs_vert0_lon", "dggs_vert0_lat", "dggs_vert0_azimuth",
+        "rotation_pattern", "ellipsoid")
+        delete!(g.attrs["dggs"], key)
+    end
+    Zarr.writeattrs(g.zarr_format, g.storage, g.path, g.attrs)
+    Zarr.consolidate_metadata(g)
+    stack = @test_logs (:warn, r"before it stamped grid parameters") dggread(bare)
+    @test length(DD.metadata(stack)["parameter_notes"]) == 1
+
+    # Another placement under the name is a disagreement, key by key.
+    g.attrs["dggs"]["dggs_vert0_lon"] = 11.25
+    Zarr.writeattrs(g.zarr_format, g.storage, g.path, g.attrs)
+    Zarr.consolidate_metadata(g)
+    stack = @test_logs (:warn, r"dggs_vert0_lon") dggread(bare)
+    @test occursin("11.25", only(DD.metadata(stack)["parameter_notes"]))
+end
+
 @testset "a pentagon column is padded, not truncated" begin
     cube = democube([PENTCOL, HEXCOLS[1]])
     path = dest("pent.zarr")

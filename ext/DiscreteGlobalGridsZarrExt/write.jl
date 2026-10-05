@@ -772,12 +772,14 @@ function _layername(A)
     return "layer"
 end
 
+# The grid parameters are the system's, not the cube's: a name fixes them, and
+# stamping them is what tells a store written here from one that predates it.
 function _description(sys, lev, enc, layers)
     name, ref = _gridname(sys)
-    return StoreDescription(gridname=name, system=ref.system, idscheme=ref.idscheme,
-        level=lev, encoding=enc, coordinate=_coordinatename(enc),
-        spatial_dimension=SPATIAL_DIMENSION,
-        variables=String[n for (n, _) in layers])
+    return DGG.withparameters(StoreDescription(gridname=name, system=ref.system,
+        idscheme=ref.idscheme, level=lev, encoding=enc,
+        coordinate=_coordinatename(enc), spatial_dimension=SPATIAL_DIMENSION,
+        variables=String[n for (n, _) in layers]))
 end
 
 _coordinatename(::RangesEncoding) = CELL_RANGES_ARRAY

@@ -2,9 +2,9 @@
 # `StoreDescription` -> attrs on write. A convention never touches a lookup or
 # an array; it sees only a `StoreSnapshot`.
 #
-# `IGeo7System`, `HEALPixSystem`, `ENCODING_REGISTRY` and `encodingname` are
-# referenced unqualified. The package binds all four before including this
-# file; the standalone suite supplies them in its own module.
+# `IGeo7System`, `ISEA7HSystem`, `HEALPixSystem`, `ENCODING_REGISTRY` and
+# `encodingname` are referenced unqualified. The package binds them before
+# including this file.
 #
 # Include order: `errors.jl`, then `description.jl`, then this file.
 
@@ -265,6 +265,22 @@ function ellipsoid_attrs(e::Ellipsoid)
     return out
 end
 
+"""
+    parse_orientation(dggs; store = "", conventions = String[]) -> Union{GridOrientation, Nothing}
+
+Read the icosahedron placement out of a `dggs` object: `dggs_vert0_lon`,
+`dggs_vert0_lat`, `dggs_vert0_azimuth` and `rotation_pattern`. `nothing` when
+the object carries none of them.
+"""
+function parse_orientation(dggs; store="", conventions=String[])
+    return _orientation_or_nothing(GridOrientation(
+        vert0_lon=_asfloat(get(dggs, "dggs_vert0_lon", nothing)),
+        vert0_lat=_asfloat(get(dggs, "dggs_vert0_lat", nothing)),
+        vert0_azimuth=_asfloat(get(dggs, "dggs_vert0_azimuth", nothing)),
+        rotation_pattern=_asstring(get(dggs, "rotation_pattern", nothing),
+            "rotation_pattern", store, conventions)))
+end
+
 # A parameter every field of which is `nothing` is a store saying nothing, not a
 # store declaring emptiness: `nothing` is what lets the convention default
 # through. Both are applied where the parameter is parsed, so every convention
@@ -273,6 +289,150 @@ _orientation_or_nothing(o::GridOrientation) =
     o == GridOrientation() ? nothing : o
 
 _ellipsoid_or_nothing(e::Ellipsoid) = e == Ellipsoid() ? nothing : e
+
+# ===========================================================================
+# The parameters a grid system fixes
+# ===========================================================================
+
+"""
+    gridparameters(system) -> (; orientation, ellipsoid, geodetic_conversion)
+
+The grid parameters `system` is defined with, in the vocabulary of a
+[`StoreDescription`](@ref). A field is `nothing` where the system fixes
+nothing, which is every field by default.
+
+A grid name is normative: `igeo7` means the placement and the ellipsoid
+`IGeo7System` returns here, whatever else a store says. The writer stamps these
+values so that a store is explicit, and [`parameter_disagreements`](@ref)
+compares a store's own declarations with them on read.
+"""
+gridparameters(system) = (orientation=nothing, ellipsoid=nothing, geodetic_conversion=nothing)
+
+gridparameters(::IGeo7System) = (
+    orientation=GridOrientation(vert0_lon=IGeo7.IGEO7_VERT0_LON, vert0_lat=58.28252559,
+        vert0_azimuth=0.0, rotation_pattern="alternating_cw_odd_ccw_even"),
+    ellipsoid=Ellipsoid(name="wgs84", semi_major_axis=6378137.0,
+        inverse_flattening=298.257223563),
+    geodetic_conversion=true)
+
+gridparameters(::ISEA7HSystem) = (
+    orientation=GridOrientation(vert0_lon=ISEA.ISEA_LON0, vert0_lat=58.28252559,
+        vert0_azimuth=0.0, rotation_pattern="alternating_cw_odd_ccw_even"),
+    ellipsoid=nothing,
+    geodetic_conversion=false)
+
+"""
+    withparameters(desc, system = desc.system) -> StoreDescription
+
+`desc` with its orientation, ellipsoid and conversion flag set to what
+[`gridparameters`](@ref) fixes for `system`. A field the system leaves open
+keeps the description's own value.
+"""
+function withparameters(d::StoreDescription, system=d.system)
+    p = gridparameters(system)
+    return _with(d;
+        orientation=something(p.orientation, Some(d.orientation)),
+        ellipsoid=something(p.ellipsoid, Some(d.ellipsoid)),
+        geodetic_conversion=something(p.geodetic_conversion, Some(d.geodetic_conversion)))
+end
+
+# Angles are compared in degrees and lengths relatively: 1e-6° is 0.1 m on the
+# ground, far below any cell, and far above the print precision of a store.
+const PARAMETER_ANGLE_TOLERANCE = 1e-6
+const PARAMETER_RELATIVE_TOLERANCE = 1e-9
+
+"""
+    parameter_disagreements(desc, system = desc.system) -> Vector{String}
+
+Where the grid parameters a store declares differ from the ones `system` is
+defined with: one sentence per differing key, naming the key and both values.
+Empty when the store agrees or declares nothing.
+
+The declarations are informative. A reader does not reinterpret cell ids by
+them, because the grid name already fixed the grid; a disagreement means the
+store was produced for another placement or datum than its name says, and the
+caller is told rather than left with displaced data.
+"""
+function parameter_disagreements(d::StoreDescription, system=d.system)
+    want = gridparameters(system)
+    name = nameof(typeof(system))
+    out = String[]
+    differ(key, declared, expected) = push!(out,
+        "`$key` is $(repr(declared)) in the store and $(repr(expected)) for $name")
+
+    if d.orientation !== nothing && want.orientation !== nothing
+        for (field, key) in ((:vert0_lon, "dggs_vert0_lon"),
+            (:vert0_lat, "dggs_vert0_lat"), (:vert0_azimuth, "dggs_vert0_azimuth"))
+            a, b = getfield(d.orientation, field), getfield(want.orientation, field)
+            (a === nothing || b === nothing) && continue
+            abs(rem(a - b, 360.0, RoundNearest)) <= PARAMETER_ANGLE_TOLERANCE ||
+                differ(key, a, b)
+        end
+        a, b = d.orientation.rotation_pattern, want.orientation.rotation_pattern
+        (a === nothing || b === nothing || a == b) || differ("rotation_pattern", a, b)
+    end
+
+    if d.ellipsoid !== nothing && want.ellipsoid !== nothing
+        for field in (:semi_major_axis, :semi_minor_axis, :inverse_flattening, :radius)
+            a, b = getfield(d.ellipsoid, field), getfield(want.ellipsoid, field)
+            (a === nothing || b === nothing) && continue
+            isapprox(a, b; rtol=PARAMETER_RELATIVE_TOLERANCE) ||
+                differ("ellipsoid.$field", a, b)
+        end
+        # A sphere where the grid is defined on an ellipsoid has no field in
+        # common to compare, and is the largest disagreement there is.
+        if d.ellipsoid.radius !== nothing && want.ellipsoid.radius === nothing
+            differ("ellipsoid.radius", d.ellipsoid.radius, nothing)
+        end
+    end
+
+    a, b = d.geodetic_conversion, want.geodetic_conversion
+    (a === nothing || b === nothing || a == b) ||
+        differ("igeo7_wgs84_geodetic_conversion", a, b)
+    return out
+end
+
+"""
+    parameter_notes(desc, system = desc.system; ownwriter = false) -> Vector{String}
+
+What a reader owes its caller about a store's grid parameters:
+[`parameter_disagreements`](@ref), and one more sentence for a store that
+predates them. Empty for a store that is what its name says.
+
+`ownwriter` says the store carries this package's writer mark. Before it stamped
+grid parameters, this package wrote `igeo7` stores whose cells were selected at
+the standard ISEA placement, which is [`ISEA7HSystem`](@ref) and not the grid
+the name stands for. Such a store declares nothing to disagree with, so the
+mark and the silence together are the only evidence there is.
+"""
+function parameter_notes(d::StoreDescription, system=d.system; ownwriter::Bool=false)
+    out = parameter_disagreements(d, system)
+    if ownwriter && system isa IGeo7System && d.orientation === nothing &&
+       d.ellipsoid === nothing && d.geodetic_conversion === nothing
+        push!(out, "this store was written by DiscreteGlobalGrids.jl before it " *
+                   "stamped grid parameters: its cells were selected with icosahedron " *
+                   "vertex 0 at $(ISEA.ISEA_LON0)°E, and on the authalic sphere " *
+                   "unless its producer converted the latitude, not at the IGEO7 " *
+                   "placement the name `$(d.gridname)` stands for. Read it in the " *
+                   "standard ISEA frame with `description = StoreDescription(desc; " *
+                   "system = DiscreteGlobalGrids.ISEA7HSystem())`, where `desc` is " *
+                   "this stack's `metadata[\"description\"]`")
+    end
+    return out
+end
+
+"""
+    warn_parameter_notes(notes, store) -> notes
+
+Raise one warning carrying every note of [`parameter_notes`](@ref), or nothing
+when there are none.
+"""
+function warn_parameter_notes(notes, store)
+    isempty(notes) || @warn "the grid parameters of $store are not the ones its " *
+                            "grid name stands for; cell positions follow the name, " *
+                            "so the data may be displaced:\n  - " * join(notes, "\n  - ")
+    return notes
+end
 
 # ===========================================================================
 # Convention A -- zarr-conventions/dggs
@@ -377,20 +537,13 @@ function decode(c::ZarrDGGSConvention, s::StoreSnapshot, ::Detection)
         ref.idscheme
     end
 
-    orientation = GridOrientation(
-        vert0_lon=_asfloat(get(dggs, "dggs_vert0_lon", nothing)),
-        vert0_lat=_asfloat(get(dggs, "dggs_vert0_lat", nothing)),
-        vert0_azimuth=_asfloat(get(dggs, "dggs_vert0_azimuth", nothing)),
-        rotation_pattern=_asstring(get(dggs, "rotation_pattern", nothing),
-            "rotation_pattern", store, convs))
-
     return StoreDescription(gridname=canonical, system=ref.system, idscheme=scheme,
         level=level, encoding=encoding, coordinate=coordinate,
         spatial_dimension=spatial,
         variables=spatial === nothing ? nothing :
                   arrays_on(s, spatial; exclude=(coordinate,)),
         ellipsoid=parse_ellipsoid(get(dggs, "ellipsoid", nothing); store, conventions=convs),
-        orientation=_orientation_or_nothing(orientation),
+        orientation=parse_orientation(dggs; store, conventions=convs),
         provenance=Dict{String,Any}(conventionname(c) => deepcopy(dggs)))
 end
 
@@ -883,6 +1036,14 @@ function applydefaults(d::StoreDescription)
     return _with(d; idscheme=ref.idscheme)
 end
 
+"""
+    StoreDescription(desc::StoreDescription; kwargs...)
+
+A copy of `desc` with the given fields replaced — the way to assert one thing
+about a store and keep everything else it said about itself.
+"""
+StoreDescription(d::StoreDescription; kwargs...) = _with(d; kwargs...)
+
 function _with(d::StoreDescription; kwargs...)
     vals = Dict{Symbol,Any}(f => getfield(d, f) for f in fieldnames(StoreDescription))
     for (k, v) in kwargs
@@ -894,6 +1055,21 @@ end
 # ===========================================================================
 # Stamping convention A
 # ===========================================================================
+
+# The grid parameters of a `dggs` object, in convention A's spelling. Shared
+# with the subzone layout, which writes its own `dggs` object.
+function stampparameters!(dggs::AbstractDict, orientation, ellipsoid)
+    ellipsoid === nothing || (dggs["ellipsoid"] = ellipsoid_attrs(ellipsoid))
+    if orientation !== nothing
+        o = orientation
+        o.vert0_lon === nothing || (dggs["dggs_vert0_lon"] = o.vert0_lon)
+        o.vert0_lat === nothing || (dggs["dggs_vert0_lat"] = o.vert0_lat)
+        o.vert0_azimuth === nothing || (dggs["dggs_vert0_azimuth"] = o.vert0_azimuth)
+        o.rotation_pattern === nothing ||
+            (dggs["rotation_pattern"] = o.rotation_pattern)
+    end
+    return dggs
+end
 
 function encode!(c::ZarrDGGSConvention, s::StoreSnapshot, d::StoreDescription)
     dggs = Dict{String,Any}(
@@ -913,16 +1089,7 @@ function encode!(c::ZarrDGGSConvention, s::StoreSnapshot, d::StoreDescription)
 
     d.gridname == "healpix" && d.idscheme !== nothing &&
         (dggs["indexing_scheme"] = String(d.idscheme))
-    d.ellipsoid === nothing || (dggs["ellipsoid"] = ellipsoid_attrs(d.ellipsoid))
-
-    if d.orientation !== nothing
-        o = d.orientation
-        o.vert0_lon === nothing || (dggs["dggs_vert0_lon"] = o.vert0_lon)
-        o.vert0_lat === nothing || (dggs["dggs_vert0_lat"] = o.vert0_lat)
-        o.vert0_azimuth === nothing || (dggs["dggs_vert0_azimuth"] = o.vert0_azimuth)
-        o.rotation_pattern === nothing ||
-            (dggs["rotation_pattern"] = o.rotation_pattern)
-    end
+    stampparameters!(dggs, d.orientation, d.ellipsoid)
 
     s.attrs["dggs"] = dggs
     decls = get!(s.attrs, "zarr_conventions", Any[])

@@ -600,10 +600,14 @@ function assemble(group, snap, identifier, vars, lazy::Bool, ancestors)
             name=Symbol(name), metadata=deepcopy(entry.attrs))
     end
 
+    notes = DGG.warn_parameter_notes(DGG.subzone_parameter_notes(layout, snap.attrs),
+        identifier)
+
     metadata = Dict{String,Any}(
         "source" => identifier,
         "layout" => layout,
-        "attrs" => deepcopy(snap.attrs))
+        "attrs" => deepcopy(snap.attrs),
+        "parameter_notes" => notes)
     return DD.DimStack(NamedTuple{Tuple(Symbol.(selected))}(Tuple(layers)); metadata)
 end
 

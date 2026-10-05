@@ -10,6 +10,12 @@ import sys
 import xarray as xr
 import xdggs
 
+try:
+    # The IGEO7 plugin registers its grid with xdggs on import.
+    import xdggs_dggrid4py.index  # noqa: F401
+except Exception:  # noqa: BLE001 - absent or unusable, the built-in grids still decode
+    pass
+
 path = sys.argv[1]
 try:
     ds = xr.open_dataset(path, engine="zarr")
@@ -24,6 +30,9 @@ try:
     print(f"first_id={int(decoded['cell_ids'][0])}")
     print(f"first_lon={float(centers['longitude'][0])!r}")
     print(f"first_lat={float(centers['latitude'][0])!r}")
+    print(f"last_id={int(decoded['cell_ids'][-1])}")
+    print(f"last_lon={float(centers['longitude'][-1])!r}")
+    print(f"last_lat={float(centers['latitude'][-1])!r}")
     print(f"data_vars={','.join(sorted(map(str, decoded.data_vars)))}")
 except Exception as exc:  # noqa: BLE001 - the Julia side reports it verbatim
     print(f"error={type(exc).__name__}: {exc}")

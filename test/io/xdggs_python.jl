@@ -9,8 +9,8 @@ module DGGSIOXdggsPythonTests
 
 using Test
 import DiscreteGlobalGrids as DGG
-using DiscreteGlobalGrids: HEALPixSystem, CellVector, CellLookup, Cells, LevelIndex,
-    levelgrid, ncells, cellindex, cell_centroid
+using DiscreteGlobalGrids: HEALPixSystem, IGeo7System, CellVector, CellLookup, Cells,
+    LevelIndex, levelgrid, ncells, cellindex, cell_centroid, cellat, rawid
 import DimensionalData as DD
 using CondaPkg: CondaPkg, PkgSpec
 
@@ -85,6 +85,42 @@ else
         lon, lat = lonlat(Tuple(cell_centroid(grid, LevelIndex(3, 0))))
         @test parse(Float64, facts["first_lon"]) ≈ lon atol = 1e-9
         @test parse(Float64, facts["first_lat"]) ≈ lat atol = 1e-9
+    end
+
+    # The IGEO7 reader is the xdggs-dggrid4py plugin, which runs DGGRID and is
+    # not in the conda environment above. This arm therefore runs only under an
+    # interpreter named by `DGG_XDGGS_PYTHON` that can import it, with
+    # `DGGRID_PATH` set as the plugin requires.
+    const HAS_IGEO7_PLUGIN = success(pipeline(
+        `$PYTHON -c "import xdggs_dggrid4py.index"`; stdout=devnull, stderr=devnull))
+
+    @testset "xdggs-dggrid4py puts an IGEO7 store where this package does" begin
+        if !HAS_IGEO7_PLUGIN
+            @info "xdggs-dggrid4py is not importable: the IGEO7 decode check is skipped."
+            @test_skip HAS_IGEO7_PLUGIN
+        else
+            # A regional axis at a level where the two placements of the Z7
+            # hierarchy are several cells apart, so agreement here is agreement
+            # about vertex 0 and about the latitude, not only about the ids.
+            sys = IGeo7System()
+            grid = levelgrid(sys, 8)
+            cells = sort!(unique!([cellat(grid, lon, lat)
+                                   for lon in 26.3:0.02:26.6 for lat in 58.0:0.02:58.25]))
+            v = DD.DimArray(Float32.(1:length(cells)),
+                (Cells(CellLookup(CellVector(sys, 8, cells))),); name=:v)
+            path = DGG.dggwrite(joinpath(mktempdir(), "igeo7.zarr"), v; target=:xdggs)
+
+            facts = decode_with_xdggs(path)
+            @test facts["grid_name"] == "igeo7"
+            @test facts["level"] == "8"
+            @test facts["ncells"] == string(length(cells))
+            @test facts["first_id"] == string(reinterpret(Int64, rawid(first(cells))))
+            for (which, c) in (("first", first(cells)), ("last", last(cells)))
+                lon, lat = lonlat(Tuple(cell_centroid(grid, c)))
+                @test parse(Float64, facts["$(which)_lon"]) ≈ lon atol = 1e-8
+                @test parse(Float64, facts["$(which)_lat"]) ≈ lat atol = 1e-8
+            end
+        end
     end
 
     @testset "the default encoding is what xdggs cannot open" begin

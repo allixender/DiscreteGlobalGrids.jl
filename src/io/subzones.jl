@@ -528,7 +528,25 @@ function subzone_attrs(l::SubzoneLayout; variables=String[],
         SUBZONE_BLOCK => block)
     ref = get(GRID_REFERENCE, l.gridname, nothing)
     ref === nothing || (dggs["indexing_scheme"] = String(ref.idscheme))
+    # The placement and ellipsoid the layout's own system is defined with.
+    p = gridparameters(l.system)
+    stampparameters!(dggs, p.orientation, p.ellipsoid)
     return Dict{String,Any}("dggs" => dggs)
+end
+
+"""
+    subzone_parameter_notes(layout, attrs) -> Vector{String}
+
+[`parameter_notes`](@ref) for a subzone store, whose grid parameters sit in the
+`dggs` object next to the layout block and which only this package writes.
+"""
+function subzone_parameter_notes(l::SubzoneLayout, attrs)
+    dggs = attrs["dggs"]
+    desc = StoreDescription(gridname=l.gridname, system=l.system, level=l.level,
+        orientation=parse_orientation(dggs),
+        ellipsoid=parse_ellipsoid(get(dggs, "ellipsoid", nothing)))
+    writer = get(dggs[SUBZONE_BLOCK], "writer", nothing)
+    return parameter_notes(desc; ownwriter=writer == SUBZONE_WRITER)
 end
 
 """

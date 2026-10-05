@@ -125,6 +125,81 @@ end
     @test desc.orientation.rotation_pattern == "alternating_cw_odd_ccw_even"
 end
 
+@testset "a grid name fixes the grid parameters, and a store's own are compared" begin
+    p = IO.gridparameters(DGG.IGeo7System())
+    @test p.orientation == IO.GridOrientation(vert0_lon=11.2, vert0_lat=58.28252559,
+        vert0_azimuth=0.0, rotation_pattern="alternating_cw_odd_ccw_even")
+    @test p.ellipsoid == IO.Ellipsoid(name="wgs84", semi_major_axis=6378137.0,
+        inverse_flattening=298.257223563)
+    @test p.geodetic_conversion === true
+    # The standard placement says so too, and a system with no placement says
+    # nothing.
+    q = IO.gridparameters(DGG.ISEA7HSystem())
+    @test q.orientation.vert0_lon == 11.25
+    @test q.ellipsoid === nothing
+    @test q.geodetic_conversion === false
+    @test IO.gridparameters(DGG.HEALPixSystem()) ==
+          (orientation=nothing, ellipsoid=nothing, geodetic_conversion=nothing)
+
+    # The published store agrees with its name, in the wild `semimajor_axis`
+    # spelling and with both conventions speaking.
+    desc = IO.describe_store(pori_dense_snapshot())
+    @test desc.geodetic_conversion === true
+    @test isempty(IO.parameter_disagreements(desc))
+    @test isempty(IO.parameter_notes(desc; ownwriter=true))
+
+    # One sentence per differing key, naming the key and both values.
+    east = IO.StoreDescription(desc; orientation=IO.GridOrientation(
+        vert0_lon=11.25, vert0_lat=58.28252559))
+    note = only(IO.parameter_disagreements(east))
+    @test occursin("`dggs_vert0_lon` is 11.25 in the store and 11.2 for IGeo7System", note)
+
+    # Print noise is not another placement; a tenth of a millidegree is.
+    near(x) = IO.StoreDescription(desc; orientation=IO.GridOrientation(vert0_lon=x))
+    @test isempty(IO.parameter_disagreements(near(11.2 + 5e-7)))
+    @test length(IO.parameter_disagreements(near(11.2 + 1e-4))) == 1
+    # Longitude is an angle: a full turn away is the same placement.
+    @test isempty(IO.parameter_disagreements(near(11.2 - 360)))
+
+    # The convention's default sphere, another ellipsoid, a refused conversion.
+    sphere = IO.StoreDescription(desc; ellipsoid=IO.DEFAULT_ELLIPSOID)
+    @test occursin("ellipsoid.radius", only(IO.parameter_disagreements(sphere)))
+    grs80 = IO.StoreDescription(desc; ellipsoid=IO.Ellipsoid(
+        semi_major_axis=6378137.0, inverse_flattening=298.257222101))
+    @test occursin("ellipsoid.inverse_flattening", only(IO.parameter_disagreements(grs80)))
+    off = IO.StoreDescription(desc; geodetic_conversion=false)
+    @test occursin("igeo7_wgs84_geodetic_conversion", only(IO.parameter_disagreements(off)))
+
+    # A store that says nothing has nothing to disagree with...
+    silent = IO.StoreDescription(desc; orientation=nothing, ellipsoid=nothing,
+        geodetic_conversion=nothing)
+    @test isempty(IO.parameter_notes(silent))
+    # ...unless this package wrote it, and then it predates the stamp.
+    legacy = only(IO.parameter_notes(silent; ownwriter=true))
+    @test occursin("11.25", legacy)
+    @test occursin("ISEA7HSystem", legacy)
+    # Asserted in the frame it was written in, it is what it says.
+    @test isempty(IO.parameter_notes(
+        IO.StoreDescription(silent; system=DGG.ISEA7HSystem()); ownwriter=true))
+    # One declared key is a declaration: the writer mark alone proves nothing.
+    @test isempty(IO.parameter_notes(
+        IO.StoreDescription(silent; geodetic_conversion=true); ownwriter=true))
+
+    # A system that fixes nothing is never compared, whatever the store says.
+    hp = IO.StoreDescription(gridname="healpix", system=DGG.HEALPixSystem(),
+        ellipsoid=IO.DEFAULT_ELLIPSOID)
+    @test isempty(IO.parameter_notes(hp; ownwriter=true))
+
+    # The writer's half: the system's values replace whatever was carried in,
+    # and a system that fixes nothing leaves the description alone.
+    stamped = IO.withparameters(east)
+    @test stamped.orientation == p.orientation
+    @test stamped.ellipsoid == p.ellipsoid
+    @test stamped.geodetic_conversion === true
+    @test stamped.level == east.level
+    @test IO.withparameters(hp) == hp
+end
+
 @testset "convention A ignores the name field of the declaration" begin
     # The meta-spec: "The `name` MUST NOT be used by tools to identify the
     # Convention". A declaration with the right uuid under a different name is
