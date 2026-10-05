@@ -159,7 +159,7 @@ const REGION = DGG.covering(DGG.CellVector(GRID),
     # rather than with `ncells(sys, l)` — the escape hatch `AbstractGrid`
     # documents, and the one shipped system that takes it. Sizing a chunk level
     # and area-matching a level both have to go through `levelgrid` to see it.
-    auth = DGG.AuthalicSystem(DGG.IGeo7System())
+    auth = DGG.AuthalicSystem(DGG.ISEA7HSystem())
     authspace = DGG.DGGSpace(DGG.levelgrid(auth, 3); chunkcells = 32)
     @test GR.nchunks(authspace) > 1
     @test chunkcells(authspace) == 1:DGG.ncells(authspace)
@@ -256,14 +256,16 @@ end
     @test demanded > 0
     @test unpredicted == 0
 
-    # IGeo7's analytical cell cap carries the Snyder inverse-scale envelope,
-    # which is wider than the old vertex-fitted cap. On this complete sweep it
-    # now contains the block cursor's relation: the independent cap join may
-    # over-select, but no longer rejects a pair the native index holds. The
-    # graph still deliberately builds from the native index rather than relying
-    # on this workload-specific containment.
-    capjoin = capjoin_pairs(dst, src)
-    native = graph_pairs(graph)
+    # The analytical cell cap carries the Snyder inverse-scale envelope, which
+    # is wider than the old vertex-fitted cap. At the standard ISEA placement
+    # it contains the block cursor's relation on this complete sweep: the
+    # independent cap join may over-select, but rejects no pair the native
+    # index holds. That containment belongs to the workload and not to the
+    # method: at the IGEO7 placement, 0.05° to the west, four pairs cross
+    # again. The graph deliberately builds from the native index either way.
+    isea = DGG.DGGSpace(DGG.levelgrid(DGG.ISEA7HSystem(), 3); chunklevel = 2)
+    capjoin = capjoin_pairs(isea, src)
+    native = graph_pairs(GR.chunk_dependency_graph(isea, src))
     @test isempty(setdiff(native, capjoin))
     @test !isempty(setdiff(capjoin, native))
 end
@@ -535,7 +537,8 @@ end
     root = DGG.cellindex(DGG.levelgrid(sys, 2), 100)
     grids = (
         DGG.subtree(sys, root, 6),
-        DGG.subtree(DGG.AuthalicSystem(sys), root, 6),
+        DGG.subtree(DGG.ISEA7HSystem(), root, 6),
+        DGG.subtree(DGG.AuthalicSystem(DGG.ISEA7HSystem()), root, 6),
     )
 
     function firstleaf(tree)
@@ -578,13 +581,17 @@ end
 
     # The authalic wrapper warps the centre and inflates the radius by its
     # Lipschitz bound; it must not reuse an untransformed spherical cap.
-    base, auth = grids
+    own, base, auth = grids
     c = DGG.cellindex(base, 173)
     basecap = DGG.Fallbacks.cell_cap(base, c)
     authcap = DGG.Fallbacks.cell_cap(auth, c)
     @test authcap.point == DGG.cell_centroid(auth, c)
     @test authcap.radius == nextfloat(
         DGG.Fallbacks.authalic_stretch(auth.complete.transform) * basecap.radius)
+    # `IGeo7System` converts the latitude itself and owes the same widening.
+    owncap = DGG.Fallbacks.cell_cap(own, c)
+    @test owncap.point == DGG.cell_centroid(own, c)
+    @test owncap.radius == authcap.radius
 end
 
 @testset "the cached trees cache caps without changing them" begin

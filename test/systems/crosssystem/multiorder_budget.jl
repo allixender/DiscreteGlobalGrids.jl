@@ -87,7 +87,7 @@ const SWEEP = [
     (DGG.A5System(), 6),
     (DGG.S2System(), 7),
     (DGG.ISEA4RSystem(), 6),
-    (DGG.AuthalicSystem(DGG.IGeo7System()), 5),
+    (DGG.AuthalicSystem(DGG.ISEA7HSystem()), 5),
 ]
 
 # The budgets the sampled laws run at, and the wider ladder the counting laws use.
@@ -95,9 +95,9 @@ const BUDGETS = (10, 40, 100)
 const LADDER = (1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 377)
 
 # Measured miss rates, per system: the price the non-congruent refinements pay.
-const UNION_BOUND = Dict("IGeo7System" => 0.02, "Authalic(IGeo7System)" => 0.03,
+const UNION_BOUND = Dict("IGeo7System" => 0.02, "Authalic(ISEA7HSystem)" => 0.03,
     "H3System" => 0.15, "A5System" => 0.30)
-const LEAF_BOUND = Dict("IGeo7System" => 0.01, "Authalic(IGeo7System)" => 0.02,
+const LEAF_BOUND = Dict("IGeo7System" => 0.01, "Authalic(ISEA7HSystem)" => 0.02,
     "H3System" => 0.02, "A5System" => 0.18)
 
 # Annulus-tile bounds, in units of the tile's own area: the whole set and its
@@ -110,7 +110,7 @@ const MEMBER_BOUND = 1.5        # measured 1.32
 # The level a budget of ONE reaches on the city block below: where the chain of
 # single crossing cells first splits. A floor, so an answer at or near a root
 # fails on depth instead of passing on `length == 1`. Measured on this fixture.
-const BLOCK_DEPTH = Dict("IGeo7System" => 6, "Authalic(IGeo7System)" => 6,
+const BLOCK_DEPTH = Dict("IGeo7System" => 6, "Authalic(ISEA7HSystem)" => 6,
     "H3System" => 6, "HEALPixSystem" => 11, "A5System" => 11,
     "S2System" => 4, "ISEA4RSystem" => 10)
 
@@ -530,10 +530,20 @@ end
     end
 end
 
+# A speck sits in one coarse cell's overhang annulus, which is a place relative
+# to the cells; the IGEO7 placement has it where the WGS84 series puts it.
+geodetic(lat) = DGG.Helpers.authalic_to_geodeticd(DGG.Helpers.WGS84_AUTHALIC, lat)
+
 @testset "a refusal in one part never loses another: $label" for
         (label, sys, bx, by, bw, sx, sy) in
-        (("IGeo7 Alps", DGG.IGeo7System(), 0.0, 40.0, 8.0, 10.05, 46.05),
-         ("IGeo7 California", DGG.IGeo7System(), -125.0, 32.0, 8.0, -119.95, 30.05),
+        (("ISEA7H Alps", DGG.ISEA7HSystem(), 0.0, 40.0, 8.0, 10.05, 46.05),
+         ("ISEA7H California", DGG.ISEA7HSystem(), -125.0, 32.0, 8.0, -119.95, 30.05),
+         # The same two places relative to the cells, at the IGEO7 placement:
+         # 0.05° to the west and at geodetic latitude.
+         ("IGeo7 Alps", DGG.IGeo7System(), -0.05, geodetic(40.0), 8.0, 10.0,
+             geodetic(46.05)),
+         ("IGeo7 California", DGG.IGeo7System(), -125.05, geodetic(32.0), 8.0,
+             -120.0, geodetic(30.05)),
          ("A5 Alps", DGG.A5System(), 4.0, 40.0, 5.0, 10.05, 46.05),
          ("A5 south", DGG.A5System(), -6.0, -58.0, 5.0, 0.05, -59.95),
          ("H3 south", DGG.H3System(), -6.0, -28.0, 6.0, 0.05, -29.95))

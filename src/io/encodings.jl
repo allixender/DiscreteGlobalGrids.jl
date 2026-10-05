@@ -27,7 +27,7 @@ from a store's vocabulary through [`ENCODING_REGISTRY`](@ref).
 module Encodings
 
 import ..DiscreteGlobalGrids: AbstractGrid, AbstractCellIndex,
-    HierarchicalLevelGrid, IGeo7System, HEALPixSystem, Z7Cell, LevelIndex,
+    HierarchicalLevelGrid, AbstractZ7System, HEALPixSystem, Z7Cell, LevelIndex,
     ncells, cellindex, level, rawid
 # The Z7 digit tables, validity predicate and inverse-rank walk are the system's
 # own; this file adds only the rank that is total on ids naming no cell.
@@ -228,7 +228,7 @@ end
 # below carry `azero`, the "prefix so far is all zeros" flag that is exactly the
 # condition under which the deletion applies.
 
-const _Z7Grid = HierarchicalLevelGrid{IGeo7System}
+const _Z7Grid = HierarchicalLevelGrid{<:AbstractZ7System}
 
 idtype(::_Z7Grid) = UInt64
 idcell(::_Z7Grid, id::Integer) = Z7Cell(UInt64(id))

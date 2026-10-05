@@ -64,7 +64,7 @@ demo_level(sys) = basesystem(sys) isa DGG.H3System ? 2 :
                   basesystem(sys) isa DGG.IGeo7System ? 2 : 3
 
 cases() = [(sys, demo_level(sys)) for sys in DGG.systems()] ∪
-          [(DGG.AuthalicSystem(DGG.IGeo7System()), 2), (DGG.H3System(), 1)]
+          [(DGG.AuthalicSystem(DGG.ISEA7HSystem()), 2), (DGG.H3System(), 1)]
 
 @testset "regridding conserves in both directions" begin
     for (sys, l) in cases()

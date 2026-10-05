@@ -475,10 +475,10 @@ end
     for l in (0, 3)
         test_grid_interface(levelgrid(SYS, l); label="AuthalicGrid(HEALPix $l)")
     end
-    test_grid_interface(AuthalicGrid(levelgrid(IGeo7System(), 2));
-        label="AuthalicGrid(IGeo7 2)")
+    test_grid_interface(AuthalicGrid(levelgrid(DGG.ISEA7HSystem(), 2));
+        label="AuthalicGrid(ISEA7H 2)")
     test_hierarchical_system(SYS; label="AuthalicSystem(HEALPix)")
-    test_hierarchical_system(AuthalicSystem(IGeo7System()); label="AuthalicSystem(IGeo7)")
+    test_hierarchical_system(AuthalicSystem(DGG.ISEA7HSystem()); label="AuthalicSystem(ISEA7H)")
 end
 
 # ===========================================================================

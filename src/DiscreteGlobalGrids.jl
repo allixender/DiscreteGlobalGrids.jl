@@ -181,7 +181,8 @@ include("systems/ISEA4R/ISEA4R.jl")
 # `systems()` for why it stays out of the tuple.
 include("systems/CopernicusDEM/CopernicusDEM.jl")
 
-using .IGeo7: IGeo7System, Z7Cell, RelativeZ7Cell, directioncode
+using .IGeo7: IGeo7System, ISEA7HSystem, AbstractZ7System, Z7Cell, RelativeZ7Cell,
+    directioncode
 using .H3: H3System, H3Cell
 using .HEALPix: HEALPixSystem, HEALPixRingIndex
 using .A5: A5System, A5Cell
@@ -409,6 +410,9 @@ export systems
 export IGeo7System, Z7Cell, RelativeZ7Cell
 # The Z7 development-frame direction of a child, which only IGeo7 code reads.
 public directioncode
+# The Z7 hierarchy at the standard ISEA placement: the frame of the DGGRID
+# vectors and of stores written there, not a seventh registered system.
+public ISEA7HSystem
 export H3System, H3Cell
 export HEALPixSystem, HEALPixRingIndex
 export A5System, A5Cell

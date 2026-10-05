@@ -26,7 +26,7 @@ const SWEEP = [
     (DGG.A5System(), 1, 3, 11),
     (DGG.S2System(), 1, 4, 11),
     (DGG.ISEA4RSystem(), 1, 4, 11),
-    (AuthalicSystem(DGG.IGeo7System()), 1, 3, 8),
+    (AuthalicSystem(DGG.ISEA7HSystem()), 1, 3, 8),
 ]
 
 @testset "the sweep covers every registered system" begin
@@ -291,7 +291,7 @@ end
 
 # `Centroid()` buys a working set, so the law is per cell rather than per
 # sweep: one window per task, whatever the sweep's length. The two sequential
-# fixtures are 47,659 and 117,649 cells — 2.47x apart, and both past the
+# fixtures are 47,762 and 117,649 cells — 2.46x apart, and both past the
 # 16,384-slot cap — so both pay for one window of exactly the same size, and a
 # sweep that grew its cache with the collection, or rebuilt it per cell,
 # differs here. The threaded sweep then pays one such window per task and no
@@ -301,7 +301,7 @@ end
     sys = DGG.IGeo7System()
     coverage = CellVector(query(sys, MultiOrderCoverage(TILE); level=10))
     sub = CellVector(rooted_pg(sys, 1, 6))
-    @test length(coverage) == 47659
+    @test length(coverage) == 47762
     @test length(sub) == 7^6
     perslot = sizeof(Int) + sizeof(typeof(cell_centroid(sub.grid, sub[1])))
     window = 16384 * perslot

@@ -68,7 +68,7 @@ const SWEEP = [
     (DGG.A5System(), 9, 2),
     (DGG.S2System(), 9, 3),
     (DGG.ISEA4RSystem(), 9, 3),
-    (DGG.AuthalicSystem(DGG.IGeo7System()), 6, 3),
+    (DGG.AuthalicSystem(DGG.ISEA7HSystem()), 6, 3),
 ]
 
 @testset "the sweep covers every registered system" begin

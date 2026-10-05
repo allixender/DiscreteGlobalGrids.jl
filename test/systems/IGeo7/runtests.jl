@@ -3,6 +3,11 @@
 # The vectors in `vectors/` contain recorded DGGRID output and independently
 # constrain the package's geometry and combinatorics.
 #
+# The DGGRID dumps were recorded at the standard ISEA placement on the authalic
+# sphere, so the suite runs on `ISEA7HSystem`, which is that frame. Testset 15
+# checks `IGeo7System`, the same hierarchy at the IGEO7 placement on WGS84,
+# against centres recorded from the Python stack.
+#
 # Wrapped in a module so the system's names cannot collide with another system's
 # in the shared test namespace.
 
@@ -22,7 +27,8 @@ using DiscreteGlobalGridsConformanceTesting
 import GeometryOps as GO
 const US = GO.UnitSpherical
 
-const S = I.IGeo7System()
+const S = I.ISEA7HSystem()
+const G = I.IGeo7System()
 
 # The eager references: `border`/`interior` over a rooted subtree, collected.
 eager_border(sys, c, l; kw...) =
@@ -111,6 +117,21 @@ function load_true_centers(r::Int)
     end
     return rows
 end
+
+"rows (z7, lon, lat) of igeo7_wgs84_centers.txt, every level in one file"
+function load_wgs84_centers()
+    rows = Tuple{UInt64,Float64,Float64}[]
+    for line in eachline(joinpath(VECTORS, "igeo7_wgs84_centers.txt"))
+        p = split(strip(line), ',')
+        length(p) == 3 || continue
+        push!(rows, (I.z7_from_string(String(p[1])), parse(Float64, p[2]),
+            parse(Float64, p[3])))
+    end
+    return rows
+end
+
+"(lon, lat) in degrees of a UnitSphericalPoint"
+lonlat(p) = (atand(p[2], p[1]), asind(p[3]))
 
 "angular distance in degrees between a UnitSphericalPoint and an (lon, lat)"
 lldist(p, lon, lat) = ISEA.angdist((p[1], p[2], p[3]), ISEA.lonlat_to_xyz(lon, lat))
@@ -1014,9 +1035,169 @@ const CLEAN = (0, "")
 
     @testset "14. conformance" begin
         for l in (0, 1, 3)
-            test_grid_interface(DGG.levelgrid(S, l); label="IGeo7 level $l")
+            test_grid_interface(DGG.levelgrid(S, l); label="ISEA7H level $l")
         end
         test_hierarchical_system(S)
+    end
+
+    # =======================================================================
+    # 15. The IGEO7 placement
+    #
+    # `IGeo7System` is the hierarchy above with icosahedron vertex 0 at 11.20°E
+    # and its geometry in WGS84 geodetic latitude. Its oracle shares no code
+    # with this package: DGGRID run at that placement through dggrid4py, and
+    # the latitude converted by pygeodesy (`record_igeo7_wgs84_centers.py`).
+    # Every cell of levels 0-3, ten level-4 cells and eight level-10 cells of
+    # the Porijogi archive.
+    # =======================================================================
+
+    @testset "15. the IGEO7 placement" begin
+        rows = load_wgs84_centers()
+        @test length(rows) == 12 + 72 + 492 + 3432 + 10 + 8
+        worst = 0.0
+        ndecode = 0
+        levels = Set{Int}()
+        for (z, lon, lat) in rows
+            c = Z7Cell(z)
+            grid = DGG.levelgrid(G, DGG.level(c))
+            push!(levels, DGG.level(c))
+            worst = max(worst, lldist(DGG.cell_centroid(grid, c), lon, lat))
+            DGG.cellat(grid, lon, lat) == c || (ndecode += 1)
+        end
+        @printf("    IGEO7 on WGS84: %d cells   centroid max err %.3e deg   decode mismatches %d\n",
+            length(rows), worst, ndecode)
+        @test levels == Set([0, 1, 2, 3, 4, 10])
+        # The same print-noise budget the DGGRID dumps are held to.
+        @test worst <= 1e-8
+        @test ndecode == 0
+
+        # The two placements are one hierarchy: ids, order, hierarchy and
+        # adjacency are answered by the same methods and cannot differ.
+        for r in (0, 2, 5)
+            gs, gg = DGG.levelgrid(S, r), DGG.levelgrid(G, r)
+            @test DGG.ncells(gs) == DGG.ncells(gg)
+            for i in unique(round.(Int, range(1, DGG.ncells(gs); length=40)))
+                c = DGG.cellindex(gs, i)
+                @test DGG.cellindex(gg, i) == c
+                @test DGG.globalindex(gg, c) == i
+                @test DGG.neighbors(gg, c) == DGG.neighbors(gs, c)
+                r > 0 && @test parent(G, c) == parent(S, c)
+            end
+        end
+
+        # ...and they differ in geometry by exactly a rotation about the polar
+        # axis and the WGS84 latitude series, at every level.
+        rng = Random.MersenneTwister(0x16e07)
+        shift = ISEA.ISEA_LON0 - I.IGEO7_VERT0_LON
+        @test shift ≈ 0.05
+        worstlon = worstlat = 0.0
+        for r in (1, 4, 9, 14, 19)
+            gs, gg = DGG.levelgrid(S, r), DGG.levelgrid(G, r)
+            for _ in 1:200
+                c = DGG.cellindex(gs, rand(rng, 1:DGG.ncells(gs)))
+                lons, lats = lonlat(DGG.cell_centroid(gs, c))
+                long, latg = lonlat(DGG.cell_centroid(gg, c))
+                abs(lats) > 89 && continue
+                worstlon = max(worstlon, abs(rem(lons - long - shift, 360, RoundNearest)))
+                worstlat = max(worstlat, abs(latg -
+                    DGG.Helpers.authalic_to_geodeticd(DGG.Helpers.WGS84_AUTHALIC, lats)))
+                # the centroid is where `cellat` sends it, in the geodetic frame
+                @test DGG.cellat(gg, DGG.cell_centroid(gg, c)) == c
+                @test length(DGG.cell_boundary(gg, c)) == length(DGG.cell_boundary(gs, c))
+            end
+        end
+        @test worstlon <= 1e-9
+        @test worstlat <= 1e-9
+
+        # One id is two places. At level 10 the frames are several cells
+        # apart, so a point located in one is another cell in the other, and
+        # cell sets of the two never combine.
+        c10 = Z7Cell("000102200400")
+        g10 = DGG.levelgrid(G, 10)
+        @test DGG.cellat(DGG.levelgrid(S, 10), DGG.cell_centroid(g10, c10)) != c10
+        @test DGG.levelgrid(G, 10) != DGG.levelgrid(S, 10)
+        ids = collect(DGG.descendants(G, Z7Cell("0001"), 4))
+        cvg, cvs = DGG.CellVector(G, 4, ids), DGG.CellVector(S, 4, ids)
+        @test cvg != cvs
+        @test_throws ArgumentError intersect(cvg, cvs)
+        @test !issubset(cvg, cvs)
+
+        # The latitude conversion is the system's own, so the wrapper refuses
+        # to apply it a second time; the standard placement is still wrappable,
+        # and wrapped it is the IGEO7 latitude without the IGEO7 longitude.
+        @test DGG.Fallbacks.publishes_geodetic_geometry(G)
+        @test !DGG.Fallbacks.publishes_geodetic_geometry(S)
+        @test_throws ArgumentError DGG.AuthalicSystem(G)
+        @test_throws ArgumentError DGG.AuthalicGrid(DGG.levelgrid(G, 2))
+        wrapped = DGG.levelgrid(DGG.AuthalicSystem(S), 6)
+        g6 = DGG.levelgrid(G, 6)
+        c6 = DGG.cellindex(g6, 1000)
+        @test lonlat(DGG.cell_centroid(wrapped, c6))[2] ≈
+              lonlat(DGG.cell_centroid(g6, c6))[2] atol = 1e-12
+
+        # The analytical cap is the standard one, re-centred and widened by the
+        # warp's stretch. It still contains the published ring.
+        for r in 0:4
+            g = DGG.levelgrid(G, r)
+            @test DGG.Fallbacks.cell_cap_is_cheap(g) isa Val{true}
+            for i in 1:DGG.ncells(g)
+                c = DGG.cellindex(g, i)
+                cap = DGG.Fallbacks.cell_cap(g, c)
+                @test cap.point == DGG.cell_centroid(g, c)
+                @test I.CELL_CAP_RADIUS[r+1] < cap.radius < 1.005 * I.CELL_CAP_RADIUS[r+1]
+                @test cap.radius < pi / 2
+                @test all(p -> DGG.Fallbacks.cap_contains(cap, p),
+                    DGG.cell_boundary(g, c))
+            end
+        end
+        for r in (6, 13, 19)
+            g = DGG.levelgrid(G, r)
+            samples = [DGG.cellindex(g, rand(rng, 1:DGG.ncells(g))) for _ in 1:400]
+            append!(samples, pentagon(b, r) for b in 0:11)
+            for c in samples
+                cap = DGG.Fallbacks.cell_cap(g, c)
+                @test all(p -> DGG.Fallbacks.cap_contains(cap, p),
+                    DGG.cell_boundary(g, c))
+            end
+        end
+
+        # The covering law, exhaustively as in testset 11: the warp must not
+        # use up the headroom `cap_inflation` leaves.
+        worst_overshoot = -Inf
+        for (lvl, depth) in ((0, 3), (1, 2))
+            g = DGG.levelgrid(G, lvl)
+            for i in 1:DGG.ncells(g)
+                c = DGG.cellindex(g, i)
+                cap = DGG.node_extent(G, c)
+                @test cap.radius <= pi / 2
+                for d in 1:depth
+                    leaf = DGG.levelgrid(G, lvl + d)
+                    for dc in DGG.descendants(G, c, lvl + d), p in DGG.cell_boundary(leaf, dc)
+                        worst_overshoot = max(worst_overshoot,
+                            US.spherical_distance(cap.point, p) - cap.radius)
+                    end
+                end
+            end
+        end
+        @test worst_overshoot <= 0.0
+
+        # The rings still tile the sphere: the warp moves shared corners
+        # together.
+        for r in 1:3
+            g = DGG.levelgrid(G, r)
+            total = sum(DGG.cell_area(g, DGG.cellindex(g, i)) for i in 1:DGG.ncells(g))
+            @test total ≈ 4pi rtol = 1e-12
+        end
+
+        p10 = DGG.cell_centroid(g10, c10)
+        DGG.cellat(g10, p10)
+        @test (@allocated DGG.cell_centroid(g10, c10)) == 0 skip = VERSION < v"1.12"
+        @test (@allocated DGG.cellat(g10, p10)) == 0 skip = VERSION < v"1.12"
+
+        for l in (0, 1, 3)
+            test_grid_interface(DGG.levelgrid(G, l); label="IGeo7 level $l")
+        end
+        test_hierarchical_system(G)
     end
 
 end # @testset "IGeo7"

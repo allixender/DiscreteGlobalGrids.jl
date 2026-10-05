@@ -191,6 +191,33 @@ end
 # Public encode API (design Section 4.1)
 # ---------------------------------------------------------------------------
 
+"""
+    IGEO7_VERT0_LON
+
+Longitude of icosahedron vertex 0 in the IGEO7 placement: `11.2` degrees,
+DGGRID's `dggs_vert0_lon` for its `IGEO7` preset. The standard ISEA placement
+the grid frame is built in has it at [`ISEA_LON0`](@ref).
+"""
+const IGEO7_VERT0_LON = 11.2
+
+"""
+    vert0_lon_orientation(vert0_lon) -> ISEA.Orientation
+
+The [`Orientation`](@ref) that places icosahedron vertex 0 at longitude
+`vert0_lon` degrees instead of `ISEA_LON0` — DGGRID's `dggs_vert0_lon`.
+
+The grid frame is fixed, so another placement is the world-to-grid rotation
+`Rz(ISEA_LON0 − vert0_lon)` about the polar axis: it carries a world point at
+`vert0_lon` onto the frame's `ISEA_LON0`, and [`from_grid`](@ref) carries
+results back. Only the longitude is free. The vertex latitude and the azimuth
+are built into `ISEA.VERTICES` and `ISEA.REFERENCE_EDGE`.
+"""
+function vert0_lon_orientation(vert0_lon::Real)
+    delta = ISEA_LON0 - Float64(vert0_lon)
+    c, s = cosd(delta), sind(delta)
+    return Orientation((c, -s, 0.0, s, c, 0.0, 0.0, 0.0, 1.0))
+end
+
 "grid-frame unit vector of the cell center (validated id, res <= 19)"
 function _cell_center_xyz(z::UInt64, res::Int)
     base = z7_base_cell(z)

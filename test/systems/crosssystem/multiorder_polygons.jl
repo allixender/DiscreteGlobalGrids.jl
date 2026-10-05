@@ -70,7 +70,7 @@ const SWEEP = [
     (DGG.A5System(), 10, 7),
     (DGG.S2System(), 10, 7),
     (DGG.ISEA4RSystem(), 10, 7),
-    (DGG.AuthalicSystem(DGG.IGeo7System()), 7, 5),
+    (DGG.AuthalicSystem(DGG.ISEA7HSystem()), 7, 5),
 ]
 
 # Every registered system is swept, so a system added to `systems()` without

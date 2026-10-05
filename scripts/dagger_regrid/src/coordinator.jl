@@ -2,8 +2,14 @@
 
 function _source_geometry(config)
     sys = DGG.CopernicusDEMSystem(config.res)
-    storesys7 = DGG.IGeo7System()
-    sys7 = config.authalic ? DGG.AuthalicSystem(storesys7) : storesys7
+    # `IGeo7System` is IGEO7 on WGS84 and converts the latitude itself, so it
+    # is the geodetic reading that `authalic = true` asks for. The sphere
+    # reading of the same cells is `ISEA7HSystem`, which has no store name: a
+    # store of it would be an `igeo7` store that is not IGEO7.
+    config.authalic || error("authalic = false asks for IGEO7 cells read on " *
+        "the sphere, which is DGG.ISEA7HSystem() and has no registered store " *
+        "name; register one with DGG.register_grid! before writing such a store")
+    sys7 = storesys7 = DGG.IGeo7System()
     tilelist = copdem_tilelist(config)
     tiles = listedtiles(sys, tilelist, config.region)
     isempty(tiles) && error("the tile list and region select no tiles")

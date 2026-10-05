@@ -101,7 +101,7 @@ end
               :SubsetHaloIterator, :HaloIndexIterator, :RegionSide,
               :sizehint, :halo_indices, :SubsetIndexedCell,
               :HierarchicalGridCursor, :StorageOrder, :NeighborCallbackError,
-              :cap_inflation, :directioncode, :authalic_sphere,
+              :cap_inflation, :directioncode, :ISEA7HSystem, :authalic_sphere,
               :StoreSnapshot, :StoreDescription, :ArrayEntry, :ChunkManifest,
               :GridReference, :CONVENTION_REGISTRY, :DEFAULT_WRITE_CONVENTIONS,
               :ENCODING_REGISTRY, :GRID_REFERENCE, :XDGGS_GRIDS,

@@ -39,7 +39,7 @@ const SWEEP = [
     (DGG.A5System(), 1, 3),
     (DGG.S2System(), 1, 4),
     (DGG.ISEA4RSystem(), 1, 4),
-    (DGG.AuthalicSystem(DGG.IGeo7System()), 1, 3),
+    (DGG.AuthalicSystem(DGG.ISEA7HSystem()), 1, 3),
 ]
 
 @testset "the sweep covers every registered system" begin
@@ -720,7 +720,7 @@ const MOC_SWEEP = [
     (DGG.A5System(), 8, DONUT, true),
     (DGG.S2System(), 8, MAINLAND, true),
     (DGG.ISEA4RSystem(), 8, DONUT, true),
-    (DGG.AuthalicSystem(DGG.IGeo7System()), 6, DONUT, false),
+    (DGG.AuthalicSystem(DGG.ISEA7HSystem()), 6, DONUT, false),
 ]
 
 @testset "member_neighbors: $(syslabel(sys))" for (sys, lvl, target, splits) in MOC_SWEEP

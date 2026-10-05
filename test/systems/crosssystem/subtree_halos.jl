@@ -1672,10 +1672,12 @@ state_size(it) = Base.summarysize(it)
     # -----------------------------------------------------------------------
 
     @testset "AuthalicSystem forwards the halo walk" begin
-        # `authalic = true` drops A5: it publishes geodetic geometry, so the
-        # wrapper refuses it rather than converting a second time.
+        # `authalic = true` drops A5 and IGeo7: they publish geodetic geometry,
+        # so the wrapper refuses them rather than converting a second time. The
+        # Z7 hierarchy is wrapped at its standard ISEA placement instead.
+        WRAPPABLE = (forsystems(authalic = true)..., DGG.ISEA7HSystem())
         seen = Set{Symbol}()
-        for sys in forsystems(authalic = true)
+        for sys in WRAPPABLE
             wrapped = DGG.AuthalicSystem(sys)
             grid0 = levelgrid(sys, 0)
             c = cellindex(grid0, 1)
@@ -1685,7 +1687,7 @@ state_size(it) = Base.summarysize(it)
                 @test collect(it) == collect(SubtreeHaloIterator(sys, c, l))
             end
         end
-        for sys in forsystems(authalic = true)
+        for sys in WRAPPABLE
             wrapped = DGG.AuthalicSystem(sys)
             c = cellindex(levelgrid(sys, 0), 1)
             l = min(2, maxlevel(sys))
@@ -1713,7 +1715,7 @@ state_size(it) = Base.summarysize(it)
             end
         end
         # And on the aperture-7 specialization, for the same reason.
-        for sys in HEX_SYSTEMS
+        for sys in filter(ishexwalk, WRAPPABLE)
             wrapped = DGG.AuthalicSystem(sys)
             c = cellindex(levelgrid(sys, 1), 1)
             for d in 1:2, conn in (Vertex(), Edge())
@@ -1728,9 +1730,9 @@ state_size(it) = Base.summarysize(it)
         # `ScanHaloEngine` is chosen only when `has_sorted_subtrees` is false,
         # and the systems in that state may all be geodetic already — A5 is, and
         # is the only one today — in which case nothing wrapped can reach it.
-        @test seen == (any(!hassortedsubtrees, forsystems(authalic = true)) ?
+        @test seen == (any(!hassortedsubtrees, WRAPPABLE) ?
                        ALL_ENGINE_TAGS : setdiff(ALL_ENGINE_TAGS, [:ScanHaloEngine]))
-        for sys in forsystems(authalic = true)
+        for sys in WRAPPABLE
             wrapped = DGG.AuthalicSystem(sys)
             l = min(2, maxlevel(sys))
             c = cellindex(levelgrid(sys, 0), 1)

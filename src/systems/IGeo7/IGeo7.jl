@@ -3,7 +3,8 @@
 
 An aperture-7 hexagonal hierarchy on the icosahedron (ISEA7H) with Z7 indexing.
 Use [`IGeo7System`](@ref) for the system and [`Z7Cell`](@ref) for canonical
-cell identifiers. Integer lattice arithmetic and Z7 codecs are combined with
+cell identifiers. [`ISEA7HSystem`](@ref) is the same hierarchy at the standard
+ISEA placement on the authalic sphere. Integer lattice arithmetic and Z7 codecs are combined with
 the shared [`ISEA`](@ref) geometry.
 Subtree borders are generated in `O(border)`; `subtree_border_count` returns their
 size in closed form.
@@ -33,6 +34,8 @@ include("system.jl")
 include("indexing.jl")
 
 export IGeo7System,
+    ISEA7HSystem,
+    AbstractZ7System,
     Z7Cell,
     RelativeZ7Cell,
     InvalidZ7Error,
