@@ -150,23 +150,21 @@ end
 # or 14 km along a meridian.
 #
 # `AuthalicSystem` converts between these conventions when locating cells or
-# reading their geometry. Its default ellipsoid is WGS84. Wrap IGeo7, H3,
-# HEALPix or ISEA4R when their sphere represents the authalic sphere of your
-# source ellipsoid:
-
-DGG.AuthalicSystem(DGG.IGeo7System())
-
-#
+# reading their geometry. Its default ellipsoid is WGS84. Wrap H3, HEALPix or
+# ISEA4R when their sphere represents the authalic sphere of your source
+# ellipsoid:
 
 [DGG.AuthalicSystem(sys) for sys in (DGG.H3System(), DGG.HEALPixSystem(),
                                      DGG.ISEA4RSystem())]
 
-# A5 converts to geodetic latitude inside its own projection, so its geometry
-# is geodetic already — wrapping it would convert twice, and the constructor
-# refuses:
+# IGeo7 and A5 publish geodetic latitude already. IGEO7 is defined on WGS84
+# with icosahedron vertex 0 at 11.20°E, and `IGeo7System` is that grid: a cell
+# id names the same place here as in DGGRID's `IGEO7` preset and in xdggs. A5
+# converts inside its own projection. Wrapping either would convert twice, and
+# the constructor refuses:
 
 try
-    DGG.AuthalicSystem(DGG.A5System())
+    DGG.AuthalicSystem(DGG.IGeo7System())
 catch err
     err
 end
@@ -179,9 +177,9 @@ end
 # | takes its query point at geodetic latitude | `cellat` |
 # | forwarded unchanged | cell ids, `level`, `neighbors`, `ring`, `parent`, `children`, ordering |
 #
-# Over every cell of IGeo7 level 4, the centroid moves along its meridian by:
+# Over every cell of HEALPix level 4, the centroid moves along its meridian by:
 
-sys = DGG.IGeo7System()
+sys = DGG.HEALPixSystem()
 sphere = DGG.levelgrid(sys, 4)
 ellipsoid = DGG.levelgrid(DGG.AuthalicSystem(sys), 4)
 cells = DGG.CellVector(sphere)

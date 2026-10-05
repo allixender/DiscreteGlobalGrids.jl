@@ -266,8 +266,24 @@ The stack's `metadata` carries the provenance a value-identical rewrite needs:
 | `"encoding"` | the cell-axis layout, as the store spells it |
 | `"attrs"` | the group attributes verbatim |
 | `"description"` | the [`StoreDescription`](@ref) everything was read through |
+| `"parameter_notes"` | where the store's grid parameters differ from the ones its grid name stands for; empty when they agree |
 
 Each layer keeps its own array attributes as its metadata.
+
+**Grid parameters are informative.** The grid name fixes the grid: an `igeo7`
+store is read on `IGeo7System`, vertex 0 at 11.20°E on WGS84, whatever
+`dggs_vert0_lon`, `ellipsoid` or `igeo7_wgs84_geodetic_conversion` it carries.
+Those keys are compared with the system's own values (1e-6° for angles), and a
+difference raises one warning naming each key with both values. A store written
+by this package before it stamped these keys declares nothing to compare, but
+its cells were selected at the standard ISEA placement on the authalic sphere,
+so the writer mark together with the silence raises the same warning. Read such
+a store in its own frame by asserting the system:
+
+```julia
+desc = DD.metadata(dggread(store))["description"]
+dggread(store; description = StoreDescription(desc; system = DiscreteGlobalGrids.ISEA7HSystem()))
+```
 
 **The ancestor-subzone layout** is recognized from its own attributes and read
 by its own path: the layers come back over a `Cells` dimension as ever, backed
@@ -308,7 +324,10 @@ this package's way of saying the axis is still sorted, unique and at one level;
     the non-cell dimensions, which are one chunk each — so a layer with a
     40-step time axis gets a fortieth of the cells per chunk.
   - `conventions` stamps the store, `zarr-conventions/dggs` plus xdggs by
-    default, so both a convention-aware reader and xdggs can open it.
+    default, so both a convention-aware reader and xdggs can open it. The grid
+    parameters the system fixes are stamped with it: for `igeo7` the vertex 0
+    placement, the WGS84 ellipsoid in the schema-valid `semi_major_axis`
+    spelling, and the conversion flag on the coordinate.
 
 The chunk grid is persisted as a `(n_chunks, 2)` sidecar array of per-chunk
 first and last id, so a reader need not scan the axis to rebuild it.

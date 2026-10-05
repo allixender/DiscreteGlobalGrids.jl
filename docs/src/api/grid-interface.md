@@ -139,6 +139,19 @@ AuthalicSystem
 AuthalicGrid
 ```
 
+## The two placements of the Z7 hierarchy
+
+`IGeo7System` is IGEO7 as DGGRID, xdggs and the `igeo7` store name define it:
+icosahedron vertex 0 at 11.20°E, geometry in WGS84 geodetic latitude.
+`DiscreteGlobalGrids.ISEA7HSystem` is the same cells and ids at the standard
+ISEA placement (11.25°E) on the authalic sphere. A cell id names a different
+place in each, 0.05° apart in longitude and up to 0.128° in latitude, so data
+indexed in one frame is not data of the other.
+
+```@docs
+DiscreteGlobalGrids.ISEA7HSystem
+```
+
 ## The types the contract is stated in
 
 ```@docs

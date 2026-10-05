@@ -131,6 +131,22 @@ DiscreteGlobalGrids.DEFAULT_ELLIPSOID
 DiscreteGlobalGrids.ellipsoid_attrs
 ```
 
+## Grid parameters
+
+A grid name is normative. `igeo7` means icosahedron vertex 0 at 11.20°E and
+WGS84 with the authalic latitude conversion, and a store's own orientation,
+ellipsoid and conversion keys are informative: `dggwrite` stamps the values of
+the system it writes, and `dggread` compares what a store declares with them.
+A disagreement is a warning that names the key and both values, and is kept
+under the stack's `metadata["parameter_notes"]`. The cells are still read by
+the name.
+
+```@docs
+DiscreteGlobalGrids.gridparameters
+DiscreteGlobalGrids.parameter_disagreements
+DiscreteGlobalGrids.parameter_notes
+```
+
 ## Conventions
 
 A convention is a dialect of store attributes. Several may fire on one store —

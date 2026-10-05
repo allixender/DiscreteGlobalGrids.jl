@@ -128,7 +128,7 @@ Budget-mode coverage is exact on congruent systems. Tests also measure misses
 on noncongruent systems; those measurements are not guarantees for arbitrary targets.
 The initial implementation notes recorded these fractions of a state-sized target missed:
 
-| Measurement | IGeo7 | Authalic IGeo7 | H3 | A5 |
+| Measurement | ISEA7H | Authalic ISEA7H | H3 | A5 |
 | --- | --- | --- | --- | --- |
 | Target outside emitted polygons | 2% | 3% | 15% | 30% |
 | Intersecting reference-level cells not represented | 1% | 2% | 2% | 18% |

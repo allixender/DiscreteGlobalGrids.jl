@@ -68,7 +68,8 @@ end
 ```
 
   - **IGeo7** — hexagons with twelve smaller pentagons; approximately equal
-    areas and aperture-7 refinement.
+    areas and aperture-7 refinement. Placed with icosahedron vertex 0 at
+    11.20°E and read in WGS84 geodetic latitude, as IGEO7 is defined.
   - **H3** — the same hexagon family on gnomonic icosahedral faces, so not
     equal-area.
   - **HEALPix** — curvilinear diamonds, exactly `4π/(12·4^l)` steradians each.

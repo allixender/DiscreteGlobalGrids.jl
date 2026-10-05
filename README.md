@@ -34,7 +34,7 @@ Choose a system for its cell geometry and compatibility with your data:
 
 | System | Cell shape |
 | --- | --- |
-| `IGeo7System()` | Hexagons, with twelve pentagons |
+| `IGeo7System()` | Hexagons, with twelve pentagons; IGEO7 on WGS84 with Z7 identifiers |
 | `H3System()` | Hexagons, with twelve pentagons; uses H3 identifiers |
 | `HEALPixSystem()` | Equal-area curvilinear diamonds |
 | `A5System()` | Equal-area pentagons |
