@@ -1200,6 +1200,76 @@ const CLEAN = (0, "")
         test_hierarchical_system(G)
     end
 
+    # =======================================================================
+    # 16. The structural number line
+    #
+    # `z7_to_mono` against z7py's `z7_to_monotonic_int`, recorded by
+    # `record_z7py_monotonic.py`: thirty random digit strings at every level
+    # 0-20, the pentagons, and the string under each base cell's deleted digit.
+    # =======================================================================
+
+    @testset "16. the structural number line" begin
+        # The recorded strings include ones that name no cell, which the string
+        # codec refuses, so they are packed here.
+        function pack(s)
+            z = UInt64(parse(Int, s[1:2])) << 60
+            for k in 1:20
+                d = k + 2 <= length(s) ? UInt64(s[k+2] - '0') : UInt64(7)
+                z |= d << (60 - 3k)
+            end
+            return z
+        end
+
+        t = Tally()
+        n = nphantom = 0
+        for line in eachline(joinpath(VECTORS, "z7py_monotonic.csv"))
+            s, m = split(strip(line), ',')
+            z, mono, L = pack(s), parse(UInt64, m), length(s) - 2
+            check!(t, I.z7_to_mono(z) == mono, "z7_to_mono($s)")
+            check!(t, I.mono_to_z7(mono, L) == z, "mono_to_z7($m, $L)")
+            check!(t, I.z7_is_phantom(z) == !I.is_valid_z7(z), "z7_is_phantom($s)")
+            nphantom += I.z7_is_phantom(z)
+            n += 1
+        end
+        @test n == 1122
+        # Twelve recorded on purpose at each of the levels 1-20.
+        @test nphantom >= 240
+        @test verdict(t) == CLEAN
+
+        # A level is 12·7^L slots, of which 10·7^L + 2 are cells and the rest
+        # phantoms. Level 4 is the address table of the paper.
+        L = 4
+        g = DGG.levelgrid(S, L)
+        @test I.z7_num_slots(L) == 28_812
+        slots = [I.mono_to_z7(m, L) for m in 0:(Int(I.z7_num_slots(L))-1)]
+        @test count(I.is_valid_z7, slots) == 24_012 == DGG.ncells(g)
+        @test count(I.z7_is_phantom, slots) == 4_800 == 2 * (7^L - 1)
+        # The line is the id order, and the cells on it are the level in rank
+        # order: the two indexes differ by the phantoms and by nothing else.
+        @test ascending(slots)
+        @test filter(I.is_valid_z7, slots) ==
+              [DGG.rawid(DGG.cellindex(g, i)) for i in 1:DGG.ncells(g)]
+        # What the line is for: the parent is `mono ÷ 7`, and 7^k aligned slots
+        # are one cell k levels up, phantoms and all.
+        for k in 1:3
+            @test all(z -> I.z7_to_mono(I.z7_parent(z, L - k)) == I.z7_to_mono(z) ÷ 7^k,
+                slots)
+        end
+
+        # Level 20 has slots and no geometry. Out of range is refused.
+        @test I.mono_to_z7(I.z7_num_slots(20) - 1, 20) == pack("11" * "6"^20)
+        @test I.z7_to_mono(pack("11" * "6"^20)) == I.z7_num_slots(20) - 1
+        @test_throws ArgumentError I.mono_to_z7(I.z7_num_slots(3), 3)
+        @test_throws ArgumentError I.mono_to_z7(-1, 3)
+        @test_throws ArgumentError I.mono_to_z7(0, 21)
+        # An id that is not a digit string at all is no phantom, and has no slot.
+        @test !I.z7_is_phantom(0xffffffffffffffff)
+        # Base 0, then padding, then a digit: slot 2 is active after slot 1 is not.
+        afterpad = (UInt64(7) << 57) | (UInt64(1) << 54) | ((UInt64(1) << 54) - 1)
+        @test !I.z7_is_phantom(afterpad)
+        @test_throws I.InvalidZ7Error I.z7_to_mono(afterpad)
+    end
+
 end # @testset "IGeo7"
 
 end # module IGeo7SystemTests

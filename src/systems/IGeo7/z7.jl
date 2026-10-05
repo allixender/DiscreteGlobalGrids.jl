@@ -270,6 +270,82 @@ function is_valid_z7(z7::UInt64)
 end
 is_valid_z7(z7::Unsigned) = is_valid_z7(UInt64(z7))
 
+# --- the structural number line --------------------------------------------
+
+"""
+    z7_num_slots(res) -> UInt64
+
+`12·7^res`: the number of well-formed digit strings of level `res`, the ones
+that name no cell included. A level has `10·7^res + 2` cells.
+"""
+z7_num_slots(res::Integer) = UInt64(Z7_NUM_BASES) * UInt64(7)^Int(res)
+
+"""
+    z7_to_mono(z7) -> UInt64
+
+The structural index of `z7`: its base cell and active digits read as one
+base-7 numeral, `base·7^L + Σ digit_k·7^(L−k)` at level `L`. This is
+`z7_to_monotonic_int` of z7py, the number line on which the Python range
+stores, their chunking and their coarsening are defined.
+
+Every well-formed digit string has a slot, so a level holds `12·7^L` slots
+where it holds `10·7^L + 2` cells: the `2·(7^L − 1)` strings under a pentagon's
+deleted digit name no cell ([`z7_is_phantom`](@ref)) and keep their slot. That
+is what buys the arithmetic. The parent's slot is `mono ÷ 7`, and `7^k` aligned
+slots are exactly one cell `k` levels up. The dense rank, which skips the
+phantoms, is `cell_to_index`.
+
+Throws [`InvalidZ7Error`](@ref) for a malformed padding tail. Whether `z7`
+names a cell is not checked.
+"""
+function z7_to_mono(z7::UInt64)
+    res = z7_resolution(z7)
+    mono = UInt64(z7_base_cell(z7))
+    for k in 1:res
+        mono = mono * UInt64(7) + UInt64(_z7_digit(z7, k))
+    end
+    return mono
+end
+z7_to_mono(z7::Unsigned) = z7_to_mono(UInt64(z7))
+
+"""
+    mono_to_z7(mono, res) -> UInt64
+
+The Z7 id at slot `mono` of level `res`, the inverse of [`z7_to_mono`](@ref).
+The result is a well-formed digit string and may be a phantom.
+
+Throws an `ArgumentError` for `res` outside `0:$(Z7_MAX_RESOLUTION)` or `mono`
+outside `0:12·7^res − 1`.
+"""
+function mono_to_z7(mono::Integer, res::Integer)
+    0 <= res <= Z7_MAX_RESOLUTION || throw(ArgumentError(
+        "a Z7 level is in 0:$Z7_MAX_RESOLUTION, got $res"))
+    0 <= mono < z7_num_slots(res) || throw(ArgumentError(
+        "level $res has the slots 0:$(z7_num_slots(res) - 1), got $mono"))
+    v = UInt64(mono)
+    z = _z7_tail_mask(res)
+    for k in Int(res):-1:1
+        v, d = divrem(v, UInt64(7))
+        z |= d << _z7_shift(k)
+    end
+    return z | (v << Z7_BASE_SHIFT)
+end
+
+"""
+    z7_is_phantom(z7) -> Bool
+
+Whether `z7` is a well-formed digit string that names no cell: its first
+nonzero digit is its base cell's deleted digit. Such an id has a slot on the
+structural number line ([`z7_to_mono`](@ref)) and no dense rank.
+"""
+function z7_is_phantom(z7::UInt64)
+    z7_base_cell(z7) < Z7_NUM_BASES || return false
+    tail = _z7_tail_mask(_z7_leading_resolution(z7))
+    (z7 & tail) == tail || return false
+    return !is_valid_z7(z7)
+end
+z7_is_phantom(z7::Unsigned) = z7_is_phantom(UInt64(z7))
+
 # --- prefix operations -----------------------------------------------------
 
 """
