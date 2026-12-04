@@ -102,6 +102,39 @@ end
     @test !Encodings.idvalid(grid, -1)
 end
 
+@testset "the authalic wrapper keeps its parent's id arithmetic" begin
+    # Geometry moves to geodetic latitude, ids stay: every id function answers
+    # what the wrapped grid answers, and every layout builds the same axis.
+    for sys in (DGG.ISEA7HSystem(), HEALPixSystem())
+        g = levelgrid(sys, 3)
+        a = levelgrid(DGG.AuthalicSystem(sys), 3)
+        @test a isa DGG.AuthalicGrid
+        n = ncells(g)
+        @test ncells(a) == n
+        @test Encodings.idtype(a) == Encodings.idtype(g)
+        ids = [rawid(cellindex(g, k)) for k in 1:n]
+        @test [Encodings.idselect(a, r) for r in 0:(n-1)] == ids
+        @test all(i -> Encodings.idrank(a, ids[i]) == i - 1, 1:n)
+        @test all(x -> Encodings.idvalid(a, x), ids)
+        @test all(x -> Encodings.idlevel(a, x) == Encodings.idlevel(g, x), ids[1:7:end])
+        @test all(x -> Encodings.idslot(a, x) == Encodings.idslot(g, x), ids[1:7:end])
+        @test Encodings.idcell(a, ids[5]) == Encodings.idcell(g, ids[5])
+        @test Encodings.idcount_between(a, ids[3], ids[40]) == 38
+        @test Encodings.structural_count_between(a, ids[1], ids[end]) ==
+              Encodings.structural_count_between(g, ids[1], ids[end])
+        # ranges, dense and implicit layouts on the wrapper: the parent's axis
+        sel = ids[11:2:200]
+        ranges = Encodings.idranges(a, sel; merge=:mono)
+        @test ranges == Encodings.idranges(g, sel; merge=:mono)
+        ra = Encodings.cellaxis(Encodings.RangesEncoding(), a, ranges;
+            declared_length=length(sel), ranges_count=:structural)
+        @test rawid.(collect(ra)) == sel
+        da = Encodings.cellaxis(Encodings.DenseEncoding(), a, sel; chunklength=32)
+        @test rawid.(collect(da)) == sel
+        @test length(Encodings.cellaxis(Encodings.ImplicitEncoding(), a, n)) == n
+    end
+end
+
 @testset "encoding registry" begin
     @test Encodings.ENCODING_REGISTRY["none"] === Encodings.DenseEncoding()
     @test Encodings.ENCODING_REGISTRY["ranges"] === Encodings.RangesEncoding()
