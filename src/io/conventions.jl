@@ -348,6 +348,116 @@ function withparameters(d::StoreDescription, system=d.system)
         geodetic_conversion=something(p.geodetic_conversion, Some(d.geodetic_conversion)))
 end
 
+# ===========================================================================
+# The reference body: sphere or ellipsoid
+# ===========================================================================
+
+"""
+    KNOWN_ELLIPSOIDS
+
+The ellipsoids a store may declare by name alone, keyed by lower-cased name.
+`zarr-conventions/dggs` requires the axis values next to the name, but xdggs and
+healpix-geo also accept a bare name (`"WGS84"`), and a bare name is resolved
+here and nowhere else. A name missing from this table is refused, not guessed.
+"""
+const KNOWN_ELLIPSOIDS = Dict{String,Ellipsoid}(
+    "sphere" => DEFAULT_ELLIPSOID,
+    "wgs84" => Ellipsoid(name="WGS84", semi_major_axis=Helpers.WGS84_SEMIMAJOR_AXIS,
+        inverse_flattening=Helpers.WGS84_INVERSE_FLATTENING),
+    "grs80" => Ellipsoid(name="GRS80", semi_major_axis=6378137.0,
+        inverse_flattening=298.257222101))
+
+"""
+    ellipsoid_transform(e::Ellipsoid; store = "", conventions = String[])
+        -> Union{Helpers.AuthalicTransform, Nothing}
+
+The authalic transform of a declared reference body, or `nothing` for a sphere.
+
+A sphere is a `radius`, an inverse flattening of zero, a semi-minor axis equal to
+the semi-major one, or the name `sphere`. An ellipsoid is a `semi_major_axis`
+with exactly one of `inverse_flattening` and `semi_minor_axis`, as
+`zarr-conventions/dggs` spells it, and the transform is computed from those
+numbers, never from the name. A bare name is looked up in
+[`KNOWN_ELLIPSOIDS`](@ref). Anything else throws a `DGGSFormatError`
+(`:unknown_ellipsoid`, `:incomplete_ellipsoid`).
+"""
+function ellipsoid_transform(e::Ellipsoid; store="", conventions=String[])
+    a, b, rf = e.semi_major_axis, e.semi_minor_axis, e.inverse_flattening
+    if a === nothing && b === nothing && rf === nothing
+        e.radius === nothing || return nothing
+        e.name === nothing && return nothing
+        known = get(KNOWN_ELLIPSOIDS, lowercase(strip(e.name)), nothing)
+        known === nothing && throw(DGGSFormatError(check=:unknown_ellipsoid,
+            store=store, conventions=conventions, declared=e.name,
+            detail="the ellipsoid is named `$(e.name)` without its axes, and that " *
+                   "name is not one of " * join(sort!(collect(keys(KNOWN_ELLIPSOIDS))), ", ") *
+                   ". Declare `semi_major_axis` and `inverse_flattening`."))
+        return ellipsoid_transform(known; store, conventions)
+    end
+    (a === nothing || (b === nothing) == (rf === nothing)) && throw(DGGSFormatError(
+        check=:incomplete_ellipsoid, store=store, conventions=conventions,
+        declared=e,
+        detail="an ellipsoid is a `semi_major_axis` and exactly one of " *
+               "`inverse_flattening` and `semi_minor_axis`."))
+    if rf !== nothing
+        iszero(rf) && return nothing
+        return Helpers.AuthalicTransform(; semimajor_axis=a, inverse_flattening=rf)
+    end
+    b == a && return nothing
+    return Helpers.AuthalicTransform(; semimajor_axis=a, flattening=(a - b) / a)
+end
+
+"""
+    transform_ellipsoid(t::Helpers.AuthalicTransform) -> Ellipsoid
+
+The ellipsoid object a store declares for the authalic transform `t`: a
+[`KNOWN_ELLIPSOIDS`](@ref) entry when `t` is one of them, so the canonical
+constants are written rather than values recomputed from `e²`, and otherwise
+an ellipsoid named `"custom"` with `semi_major_axis` and `inverse_flattening`.
+"""
+function transform_ellipsoid(t::Helpers.AuthalicTransform)
+    a, e2 = Float64(t.semimajor_axis), Float64(t.eccentricity_squared)
+    for (_, e) in sort!(collect(KNOWN_ELLIPSOIDS); by=first)
+        e.semi_major_axis === nothing && continue
+        k = Helpers.AuthalicTransform(; semimajor_axis=e.semi_major_axis,
+            inverse_flattening=e.inverse_flattening)
+        isapprox(a, k.semimajor_axis; rtol=1e-12) &&
+            isapprox(e2, k.eccentricity_squared; rtol=1e-12) && return e
+    end
+    f = 1 - sqrt(1 - e2)
+    return Ellipsoid(name="custom", semi_major_axis=a, inverse_flattening=1 / f)
+end
+
+"""
+    describedsystem(desc, system = desc.system) -> AbstractHierarchicalGridSystem
+
+The system whose geometry a store's cells have: `system` in the frame of the
+reference body the store declares.
+
+HEALPix follows `zarr-conventions/dggs`, xdggs and healpix-geo: a store that
+declares no ellipsoid, or a sphere, is on the sphere and reads as
+`HEALPixSystem()`; a store that declares an ellipsoid reads as
+`AuthalicSystem(HEALPixSystem(), t)` with `t` from
+[`ellipsoid_transform`](@ref), so its cells sit at geodetic latitude on that
+ellipsoid. Ids do not move, only geometry.
+
+Every other system is returned as it is. `IGeo7System` is geodetic on WGS84 by
+definition, whatever the store declares (a disagreement is reported by
+[`parameter_notes`](@ref)), and a system that is already an `AuthalicSystem`
+was chosen by the caller.
+"""
+describedsystem(d::StoreDescription, system=d.system) = system
+
+function describedsystem(d::StoreDescription, system::HEALPixSystem)
+    d.ellipsoid === nothing && return system
+    t = ellipsoid_transform(d.ellipsoid)
+    return t === nothing ? system : AuthalicSystem(system, t)
+end
+
+gridparameters(s::AuthalicSystem{<:HEALPixSystem}) = (
+    orientation=nothing, ellipsoid=transform_ellipsoid(s.transform),
+    geodetic_conversion=nothing)
+
 # Angles are compared in degrees and lengths relatively: 1e-6° is 0.1 m on the
 # ground, far below any cell, and far above the print precision of a store.
 const PARAMETER_ANGLE_TOLERANCE = 1e-6

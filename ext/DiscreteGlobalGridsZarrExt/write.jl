@@ -785,11 +785,14 @@ end
 # stamping them is what tells a store written here from one that predates it.
 function _description(sys, lev, enc, layers, merge::Symbol=:mono)
     name, ref = _gridname(sys)
+    # The description names the registered system, and the parameters are the
+    # written system's own: an `AuthalicSystem(HEALPixSystem(), t)` is a
+    # `healpix` store that declares the ellipsoid of `t`.
     return DGG.withparameters(StoreDescription(gridname=name, system=ref.system,
         idscheme=ref.idscheme, level=lev, encoding=enc,
         coordinate=_coordinatename(enc), spatial_dimension=SPATIAL_DIMENSION,
         variables=String[n for (n, _) in layers],
-        ranges_count=_ranges_count(name, enc, merge)))
+        ranges_count=_ranges_count(name, enc, merge)), sys)
 end
 
 # How the stored intervals count, for a reader that needs to know. Z7 runs on
@@ -807,7 +810,22 @@ _coordinatename(::ImplicitEncoding) = nothing
 _coordinatename(enc::CellEncoding) = _nowritepath(enc)
 
 # The reference table read backwards: a grid name pins the id packing, so a
-# system with no registered name has no store spelling either.
+# system with no registered name has no store spelling either. An authalic
+# wrapper has its parent's name when a store of that name, declaring the
+# wrapper's ellipsoid, reads back as the wrapper (`DGG.describedsystem`).
+function _gridname(sys::DGG.AuthalicSystem)
+    name, ref = _gridname(parent(sys))
+    declared = DGG.withparameters(StoreDescription(gridname=name, system=ref.system), sys)
+    back = DGG.describedsystem(declared, ref.system)
+    back isa DGG.AuthalicSystem && parent(back) == parent(sys) &&
+        isapprox(back.transform.eccentricity_squared, sys.transform.eccentricity_squared;
+            rtol=1e-12) && return name, ref
+    throw(DGGSFormatError(check=:unknown_grid_name, observed=string(sys),
+        detail="`$name` names $(nameof(typeof(parent(sys)))) in a fixed frame, and a " *
+               "store of that name cannot declare this authalic wrapper. Only " *
+               "HEALPix takes its frame from the declared ellipsoid."))
+end
+
 function _gridname(sys)
     for (name, ref) in DGG.GRID_REFERENCE
         ref.system == sys && return name, ref

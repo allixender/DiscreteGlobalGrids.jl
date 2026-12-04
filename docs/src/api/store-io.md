@@ -129,6 +129,9 @@ DiscreteGlobalGrids.GridOrientation
 DiscreteGlobalGrids.ellipsoid
 DiscreteGlobalGrids.DEFAULT_ELLIPSOID
 DiscreteGlobalGrids.ellipsoid_attrs
+DiscreteGlobalGrids.KNOWN_ELLIPSOIDS
+DiscreteGlobalGrids.ellipsoid_transform
+DiscreteGlobalGrids.transform_ellipsoid
 ```
 
 ## Grid parameters
@@ -141,7 +144,14 @@ A disagreement is a warning that names the key and both values, and is kept
 under the stack's `metadata["parameter_notes"]`. The cells are still read by
 the name.
 
+HEALPix takes its frame from the declared reference body, as
+`zarr-conventions/dggs`, xdggs and healpix-geo do: no ellipsoid, or a sphere,
+is the sphere, and an ellipsoid puts the cells at geodetic latitude on it
+(`AuthalicSystem(HEALPixSystem(), t)`). `dggwrite` declares the ellipsoid of an
+authalic HEALPix system and nothing for a spherical one.
+
 ```@docs
+DiscreteGlobalGrids.describedsystem
 DiscreteGlobalGrids.gridparameters
 DiscreteGlobalGrids.parameter_disagreements
 DiscreteGlobalGrids.parameter_notes

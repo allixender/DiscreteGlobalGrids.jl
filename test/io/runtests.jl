@@ -31,6 +31,8 @@ using .ChunkedLookups
     include("stores.jl")
     # How a ranges store counts its intervals, and the structural line it counts on.
     include("ranges_count.jl")
+    # The reference body of a HEALPix store picks its frame.
+    include("healpix_ellipsoid.jl")
     include("subzone_store.jl")
     # A stored axis as a region, and the traversal that follows its chunks.
     # Both round-trip through a real store, so both live behind the same skip.

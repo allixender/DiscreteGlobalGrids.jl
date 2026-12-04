@@ -37,6 +37,11 @@ Public `gs://` URLs use HTTPS; `s3://` additionally requires `using AWSS3`.
 `vars` selects data variables. Metadata retain source attributes and the detected
 grid description for a later rewrite.
 
+A `healpix` store that declares an ellipsoid reads as
+`AuthalicSystem(HEALPixSystem(), t)` on that ellipsoid, and one that declares
+none, or a sphere, as `HEALPixSystem()`; see [`describedsystem`](@ref). `igeo7`
+is geodetic on WGS84 whatever the store declares.
+
 `validate=:strict` validates IDs when scanning an axis. A stored chunk manifest
 can avoid that scan; `:scan` forces it. `:lazy` samples IDs instead.
 A supplied [`StoreDescription`](@ref) bypasses metadata detection, not mechanical
@@ -64,6 +69,8 @@ integer-adjacent IDs only and writes many more rows. `merge=:rank` joins
 consecutive valid cells and requires a rank-aware reader. An IGEO7 ranges store
 declares how its intervals count: `ranges_count = "structural"` for `:mono` and
 `:step`, `"existence"` for `:rank`. [`dggread`](@ref) checks it.
+`AuthalicSystem(HEALPixSystem(), t)` is written as `healpix` with the ellipsoid
+of `t` declared.
 
 `target=:xdggs` writes a store the Python package xdggs opens with
 `xdggs.decode`: the dense encoding, and a grid that xdggs or one of its plugins

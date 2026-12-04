@@ -270,7 +270,10 @@ function describedgrid(desc::StoreDescription)
         declared=desc.gridname,
         detail="the store declares no refinement level, and a stored cell axis " *
                "is read at one level; pass `description` to assert it."))
-    return DiscreteGlobalGrids.levelgrid(system, desc.level)
+    # The declared reference body picks the frame: an ellipsoid puts a HEALPix
+    # store's cells at geodetic latitude, its absence keeps them on the sphere.
+    return DiscreteGlobalGrids.levelgrid(
+        DiscreteGlobalGrids.describedsystem(desc, system), desc.level)
 end
 
 # --- the axis length --------------------------------------------------------
