@@ -112,11 +112,14 @@ else
     const WGS84 = DGG.Ellipsoid(name="wgs84", semi_major_axis=6378137.0,
         inverse_flattening=298.257223563)
 
+    # A ranges store written with the default `merge = :mono` counts on the
+    # structural line, and says so.
     described(enc, coordinate) = DGG.StoreDescription(gridname="igeo7",
         system=SYS, idscheme=:z7int, level=LEVEL, encoding=enc,
         coordinate=coordinate, spatial_dimension="cell_ids",
         variables=["elevation", "slope"], orientation=IGEO7_ORIENTATION,
-        ellipsoid=WGS84, geodetic_conversion=true)
+        ellipsoid=WGS84, geodetic_conversion=true,
+        ranges_count=enc isa DGG.RangesEncoding ? :structural : nothing)
 
     @testset "an eligible axis is written as ranges and reads back as itself" begin
         # The fixpoint: attrs -> description must return the description the

@@ -61,7 +61,9 @@ stores each ID; `:ranges` stores intervals; `:implicit` requires a complete leve
 `merge=:mono` joins IDs adjacent on the grid's structural number line, which is
 the rule of the published IGEO7 range stores. `merge=:step` joins
 integer-adjacent IDs only and writes many more rows. `merge=:rank` joins
-consecutive valid cells and requires a rank-aware reader.
+consecutive valid cells and requires a rank-aware reader. An IGEO7 ranges store
+declares how its intervals count: `ranges_count = "structural"` for `:mono` and
+`:step`, `"existence"` for `:rank`. [`dggread`](@ref) checks it.
 
 `target=:xdggs` writes a store the Python package xdggs opens with
 `xdggs.decode`: the dense encoding, and a grid that xdggs or one of its plugins

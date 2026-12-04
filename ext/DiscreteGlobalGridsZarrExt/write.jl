@@ -207,7 +207,7 @@ function _write(identifier, opengroup, src; encoding=:auto,
         # The description first: the manifest marker records the level and the
         # grid name the axis was validated at, and those are the description's
         # to say, not the plan's.
-        desc = _description(system(grid), level(grid), enc, layers)
+        desc = _description(system(grid), level(grid), enc, layers, merge)
         target === :xdggs && DGG.require_xdggs_readable(desc)
         arrays = _arrayplan(enc, coord, layers, celldim, plan, manifest, desc)
         snapshot = StoreSnapshot(identifier=identifier, attrs=_groupattrs(src),
@@ -783,13 +783,23 @@ end
 
 # The grid parameters are the system's, not the cube's: a name fixes them, and
 # stamping them is what tells a store written here from one that predates it.
-function _description(sys, lev, enc, layers)
+function _description(sys, lev, enc, layers, merge::Symbol=:mono)
     name, ref = _gridname(sys)
     return DGG.withparameters(StoreDescription(gridname=name, system=ref.system,
         idscheme=ref.idscheme, level=lev, encoding=enc,
         coordinate=_coordinatename(enc), spatial_dimension=SPATIAL_DIMENSION,
-        variables=String[n for (n, _) in layers]))
+        variables=String[n for (n, _) in layers],
+        ranges_count=_ranges_count(name, enc, merge)))
 end
+
+# How the stored intervals count, for a reader that needs to know. Z7 runs on
+# the structural line (`:mono`) or of integer-adjacent ids (`:step`) never span
+# a pentagon's deleted branch, so both counts agree and the store declares the
+# structural line the published IGEO7 stores use. Runs of consecutive cells
+# (`:rank`) can span one and count existing cells only.
+_ranges_count(name, enc, merge) = nothing
+_ranges_count(name, ::RangesEncoding, merge) =
+    name == "igeo7" ? (merge === :rank ? :existence : :structural) : nothing
 
 _coordinatename(::RangesEncoding) = CELL_RANGES_ARRAY
 _coordinatename(::DenseEncoding) = CELL_IDS_ARRAY

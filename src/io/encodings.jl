@@ -43,7 +43,8 @@ import ..DGGSFormatError
 export CellEncoding, DenseEncoding, RangesEncoding, ImplicitEncoding
 export ENCODING_REGISTRY, encodingname, register_encoding!
 export idrank, idselect, idcount_between, idvalid, idcell, idtype, idlevel, idslot
-export idranges, write_eligible, validate_ranges, cellaxis, storedid
+export structural_count_between, RANGES_COUNTS
+export idranges, write_eligible, validate_ranges, checkrangescount, cellaxis, storedid
 
 # ===========================================================================
 # The grid side: id arithmetic over one complete level
@@ -113,6 +114,38 @@ positions that name nothing, and the line that counts them is the one the
 Python IGEO7 tooling chunks, coarsens and merges ranges on.
 """
 idslot(grid::AbstractGrid, id::Integer) = idrank(grid, id)
+
+"""
+    structural_count_between(grid::AbstractGrid, lo::Integer, hi::Integer) -> Int
+
+The number of positions of `grid`'s structural number line ([`idslot`](@ref))
+in the INCLUSIVE id interval `[lo, hi]`; zero when `hi < lo`.
+
+The structural line has a position for every well-formed id at the level, also
+for ids that name no cell. For Z7 that is the base-7 place value of the digit
+string (`IGeo7.z7_to_mono`), on which a pentagon's deleted branch keeps its
+slots; the IGEO7 range stores written by z7py and xdggs-dggrid4py count their
+intervals this way. A grid where every well-formed id is a cell has no second
+line, and the generic method is [`idcount_between`](@ref).
+
+The difference to [`idcount_between`](@ref) over an interval is the number of
+phantom slots inside it, zero unless the interval crosses a pentagon's deleted
+branch.
+"""
+structural_count_between(grid::AbstractGrid, lo::Integer, hi::Integer) =
+    idcount_between(grid, lo, hi)
+
+"""
+    RANGES_COUNTS
+
+How a ranges store counts its intervals, as the `ranges_count` key of its
+`dggs` attribute declares it: `:existence` counts the cells inside
+`[start, stop]` ([`idcount_between`](@ref)), `:structural` every position of
+the grid's structural line ([`structural_count_between`](@ref)). The data arrays
+hold one value per counted position, so the two disagree exactly when an
+interval crosses ids that name no cell.
+"""
+const RANGES_COUNTS = (:existence, :structural)
 
 """
     idvalid(grid::AbstractGrid, id::Integer) -> Bool
@@ -282,6 +315,41 @@ end
 idselect(grid::_Z7Grid, r::Integer) = IGeo7.index_to_cell(Int(r) + 1, grid.level)
 
 idslot(::_Z7Grid, id::Integer) = IGeo7.z7_to_mono(UInt64(id))
+
+# --- IGEO7 / Z7: the structural count --------------------------------------
+#
+# The digit walk of `idrank` without the deletion: every level-L digit string
+# has a slot, `12*7^L` of them, and the count below an id is its place value
+# read in base 7 (`z7_to_mono` on a level-L string), made total on ids that are
+# not level-L strings the way `idrank` is.
+
+# The number of level-`L` digit strings, phantoms included, whose packed id is
+# strictly below `x`.
+function _z7_slotrank(x::UInt64, L::Int)
+    b = Int(x >> 60)
+    b >= IGeo7.Z7_NUM_BASES && return Int(IGeo7.z7_num_slots(L))
+    cnt = b * (@inbounds IGeo7.POW7[L+1])
+    @inbounds for j in 1:L
+        e = IGeo7._z7_digit(x, j)
+        w = IGeo7.POW7[L-j+1]
+        # A pad digit here: every string sharing the prefix sits below `x`.
+        e == 7 && return cnt + 7 * w
+        cnt += e * w
+    end
+    # The string equal to the prefix has an all-7 tail, which is maximal, so it
+    # is >= x and contributes nothing.
+    return cnt
+end
+
+function structural_count_between(grid::_Z7Grid, lo::Integer, hi::Integer)
+    a = UInt64(lo)
+    b = UInt64(hi)
+    b < a && return 0
+    L = grid.level
+    upper = b == typemax(UInt64) ? Int(IGeo7.z7_num_slots(L)) :
+            _z7_slotrank(b + one(UInt64), L)
+    return upper - _z7_slotrank(a, L)
+end
 
 idvalid(grid::_Z7Grid, id::Integer) =
     id >= 0 && IGeo7.is_valid_z7(UInt64(id)) &&
@@ -494,6 +562,9 @@ digit strings rather than cells is right about `:step` and `:mono` intervals
 and overcounts `:rank` ones. `:mono` is the rule of the Python IGEO7 writer and
 what the published IGEO7 range stores hold; `:step` describes the same cells in
 many more rows. Where every id is a cell, `:mono` and `:rank` are one rule.
+`dggwrite` declares `ranges_count = "structural"` for an IGEO7 store written
+with `:mono` or `:step` and `"existence"` for `:rank`
+([`RANGES_COUNTS`](@ref)).
 
 Throws a `DGGSFormatError` when `ids` is not [`write_eligible`](@ref) for
 [`RangesEncoding`](@ref).
@@ -582,19 +653,73 @@ function rangeindex(grid::AbstractGrid, ranges::AbstractMatrix)
 end
 
 """
-    validate_ranges(grid::AbstractGrid, ranges::AbstractMatrix, declared::Integer)
+    validate_ranges(grid::AbstractGrid, ranges::AbstractMatrix, declared::Integer;
+        ranges_count = nothing)
 
 Check an `(n, 2)` inclusive-range array against the length the store declares
 for its data arrays, and throw a `DGGSFormatError` naming the failure otherwise.
 
 [`rangeindex`](@ref)'s structural checks, and then the normative one: the total
 cell count is `declared`. That last comparison is what catches an
-expansion-semantics disagreement — an exclusive `stop`, a wrong step, a
-structural rather than existence count — before a single data byte is read.
+expansion-semantics disagreement (an exclusive `stop`, a wrong step) before a
+single data byte is read. `ranges_count` is the store's declared count model,
+one of [`RANGES_COUNTS`](@ref) or `nothing`; see [`checkrangescount`](@ref).
 """
-function validate_ranges(grid::AbstractGrid, ranges::AbstractMatrix, declared::Integer)
-    offsets = last(rangeindex(grid, ranges))
-    checkcount(grid, offsets[end], declared)
+function validate_ranges(grid::AbstractGrid, ranges::AbstractMatrix, declared::Integer;
+    ranges_count::Union{Symbol,Nothing}=nothing)
+    starts, stops, _, offsets = rangeindex(grid, ranges)
+    checkrangescount(grid, starts, stops, offsets[end], declared, ranges_count)
+    return nothing
+end
+
+"""
+    checkrangescount(grid, starts, stops, total, declared, ranges_count)
+
+Check the existence count `total` of the intervals `starts[i]:stops[i]`
+against the `declared` length of the data, under the store's declared count
+model `ranges_count` (one of [`RANGES_COUNTS`](@ref), or `nothing` when the
+store does not say).
+
+An `:existence` store is checked with [`checkcount`](@ref). A `:structural`
+store is read the same way when its intervals hold no phantom slots, because
+the two counts then agree. When they do hold phantom slots, the data arrays
+carry a value for each of them and the axis of cells no longer lines up with
+the data, so this throws `DGGSFormatError(check = :structural_phantom_slots)`;
+reading such a store needs a data view that skips those slots, which this
+reader does not have yet. A store that declares no count model and whose
+length matches only the structural count gets the same error, because that is
+the cause of the mismatch, rather than a bare `:count_mismatch`.
+"""
+function checkrangescount(grid::AbstractGrid, starts::AbstractVector,
+    stops::AbstractVector, total::Integer, declared::Union{Integer,Nothing},
+    ranges_count::Union{Symbol,Nothing})
+    ranges_count === nothing || ranges_count in RANGES_COUNTS || throw(ArgumentError(
+        "a ranges count is one of $(RANGES_COUNTS), not $(repr(ranges_count))"))
+    mismatch = declared !== nothing && total != declared
+    if ranges_count === :structural || (ranges_count === nothing && mismatch)
+        structural = 0
+        for i in eachindex(starts, stops)
+            structural += structural_count_between(grid, starts[i], stops[i])
+        end
+        phantoms = structural - total
+        if phantoms != 0 && (ranges_count === :structural || structural == declared)
+            what = ranges_count === :structural ?
+                   "the store counts its ranges on the structural line" :
+                   "the store declares no `ranges_count`, and its length " *
+                   "$declared is the structural count of its ranges, not the " *
+                   "existence count $total"
+            throw(DGGSFormatError(check=:structural_phantom_slots,
+                declared=declared === nothing ? structural : Int(declared),
+                observed=Int(total),
+                detail="$what. $phantoms positions inside its intervals are " *
+                       "pentagon deleted-branch slots that name no cell of level " *
+                       "$(level(grid)), and the data arrays hold a value for each. " *
+                       "Reading such a store needs a data view that skips those " *
+                       "slots, which this reader does not have yet. Ranges " *
+                       "written with `merge = :mono` or `:step` never cross such a slot."))
+        end
+    end
+    declared === nothing || checkcount(grid, total, declared)
     return nothing
 end
 

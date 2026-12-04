@@ -213,6 +213,9 @@ DiscreteGlobalGrids.idrank
 DiscreteGlobalGrids.idselect
 DiscreteGlobalGrids.idslot
 DiscreteGlobalGrids.idcount_between
+DiscreteGlobalGrids.structural_count_between
+DiscreteGlobalGrids.RANGES_COUNTS
+DiscreteGlobalGrids.checkrangescount
 DiscreteGlobalGrids.idvalid
 DiscreteGlobalGrids.idcell
 ```
