@@ -216,6 +216,7 @@ DiscreteGlobalGrids.idcount_between
 DiscreteGlobalGrids.structural_count_between
 DiscreteGlobalGrids.RANGES_COUNTS
 DiscreteGlobalGrids.checkrangescount
+DiscreteGlobalGrids.Encodings.checkcount
 DiscreteGlobalGrids.idvalid
 DiscreteGlobalGrids.idcell
 ```
