@@ -16,7 +16,8 @@ using DimensionalData: Lookups
 using DiscreteGlobalGrids: StoreDescription, DGGSFormatError, Cells,
     ChunkManifest, ChunkedCellLookup, with_store_context, arrays_on, getarray
 using DiscreteGlobalGrids.Encodings: CellEncoding, DenseEncoding, RangesEncoding,
-    ImplicitEncoding, cellaxis, encodingname, idtype
+    ImplicitEncoding, cellaxis, encodingname, idtype, hasidscheme, fromscheme,
+    SchemeIds, zuniq_level
 
 """
     LAZY_SAMPLES
@@ -206,6 +207,7 @@ end
 # ===========================================================================
 
 function assemble(group, snap, desc, names, vars, lazy, validate, samples)
+    desc = zuniqlevel(group, snap, desc)
     grid = describedgrid(desc)
     dim = desc.spatial_dimension
     n = axislength(snap, dim)
@@ -259,21 +261,51 @@ function describedgrid(desc::StoreDescription)
         (ref = DiscreteGlobalGrids.gridreference(desc.gridname))
     system = desc.system === nothing ? ref.system : desc.system
     scheme = desc.idscheme === nothing ? ref.idscheme : desc.idscheme
-    # Ids of another scheme are the same integers in a different order, so
-    # reading them as the canonical one would misplace every cell silently.
-    ref === nothing || scheme === ref.idscheme || throw(DGGSFormatError(
-        check=:unsupported_indexing_scheme, declared=scheme, observed=ref.idscheme,
-        detail="the id arithmetic of `$(desc.gridname)` is implemented for the " *
-               "`$(ref.idscheme)` scheme; ids written in `$scheme` have to be " *
-               "reindexed before they can be read as a cell axis."))
     desc.level === nothing && throw(DGGSFormatError(check=:missing_level,
         declared=desc.gridname,
         detail="the store declares no refinement level, and a stored cell axis " *
                "is read at one level; pass `description` to assert it."))
     # The declared reference body picks the frame: an ellipsoid puts a HEALPix
     # store's cells at geodetic latitude, its absence keeps them on the sphere.
-    return DiscreteGlobalGrids.levelgrid(
+    grid = DiscreteGlobalGrids.levelgrid(
         DiscreteGlobalGrids.describedsystem(desc, system), desc.level)
+    # Ids of another scheme are the same integers in a different order, so
+    # reading them as the canonical one would misplace every cell silently. A
+    # scheme the grid maps (`hasidscheme`) is read through that mapping.
+    ref === nothing || scheme === ref.idscheme || hasidscheme(grid, scheme) ||
+        throw(DGGSFormatError(
+            check=:unsupported_indexing_scheme, declared=scheme, observed=ref.idscheme,
+            detail="the id arithmetic of `$(desc.gridname)` is implemented for the " *
+                   "`$(ref.idscheme)` scheme; ids written in `$scheme` have to be " *
+                   "reindexed before they can be read as a cell axis."))
+    return grid
+end
+
+# The stored ids' scheme when it is not the grid's own, else `nothing`: what the
+# dense path maps the coordinate through.
+function mappedscheme(desc::StoreDescription)
+    ref = get(DiscreteGlobalGrids.GRID_REFERENCE, desc.gridname, nothing)
+    (desc.idscheme === nothing || ref === nothing || desc.idscheme === ref.idscheme) &&
+        return nothing
+    return desc.idscheme
+end
+
+# A zuniq id carries its depth, and healpix-geo / xdggs write a zuniq store with
+# `level = null`. A dense axis at one depth then reads at the depth of its first
+# id; every other id is checked against it as it is read (`fromscheme`), so an
+# axis of several depths is refused rather than half read.
+function zuniqlevel(group, snap, desc::StoreDescription)
+    (desc.idscheme === :zuniq && desc.level === nothing) || return desc
+    desc.encoding isa DenseEncoding || return desc
+    z = coordinatearray(group, snap, desc, 1)
+    length(z) >= 1 || return desc
+    first_id = z[1]
+    d = first_id isa Integer ? zuniq_level(first_id) : nothing
+    d === nothing && throw(DGGSFormatError(check=:invalid_zuniq_id,
+        declared=desc.coordinate, observed=first_id,
+        detail="the store declares no level and its first id, $first_id, is no " *
+               "HEALPix zuniq id to read one from."))
+    return StoreDescription(desc; level=d)
 end
 
 # --- the axis length --------------------------------------------------------
@@ -321,8 +353,12 @@ of it to read. An encoding with no method of this function is refused by name
 below rather than by `MethodError`.
 """
 function storedaxis(enc::DenseEncoding, grid, group, snap, desc, n, validate, samples)
-    z = coordinatearray(group, snap, desc, 1)
-    cl = chunklength(z)
+    stored = coordinatearray(group, snap, desc, 1)
+    cl = chunklength(stored)
+    # Ids in another scheme are mapped as each chunk is read, so the axis, the
+    # manifest and every lookup see the grid's own ids.
+    scheme = mappedscheme(desc)
+    z = scheme === nothing ? stored : SchemeIds(stored, grid, scheme)
     # A manifest this package persisted is the chunk grid, and skipping the scan
     # for it is what makes a store of tens of millions of cells open at all —
     # which is also exactly what `:scan` is for declining.
@@ -337,6 +373,7 @@ function storedaxis(enc::DenseEncoding, grid, group, snap, desc, n, validate, sa
 end
 
 function storedaxis(enc::RangesEncoding, grid, group, snap, desc, n, validate, samples)
+    unmapped(enc, desc)
     z = coordinatearray(group, snap, desc, 2)
     # Kilobytes even for a store of tens of millions of cells, and the axis is
     # arithmetic over it from there: `(n, 2)` as Zarr declares it, which is
@@ -346,7 +383,20 @@ function storedaxis(enc::RangesEncoding, grid, group, snap, desc, n, validate, s
 end
 
 storedaxis(enc::ImplicitEncoding, grid, group, snap, desc, n, validate, samples) =
-    cellaxis(enc, grid, n)
+    (unmapped(enc, desc); cellaxis(enc, grid, n))
+
+# A range of zuniq ids is no run of cells, and an implicit axis has no ids to
+# map: zarr-conventions/dggs pairs ranges with nested ids only. Refused by name
+# rather than read as the grid's own scheme.
+function unmapped(enc, desc)
+    scheme = mappedscheme(desc)
+    scheme === nothing && return nothing
+    throw(DGGSFormatError(check=:unsupported_indexing_scheme, declared=scheme,
+        observed=encodingname(enc),
+        detail="ids in `$scheme` are read from a dense coordinate only; the " *
+               "$(encodingname(enc)) layout is defined on the grid's own " *
+               "`$(DiscreteGlobalGrids.gridreference(desc.gridname).idscheme)` ids."))
+end
 
 function storedaxis(enc::CellEncoding, grid, group, snap, desc, n, validate, samples)
     throw(DGGSFormatError(check=:unsupported_encoding, observed=encodingname(enc),
@@ -420,6 +470,14 @@ function persistedmanifest(group, snap, desc, grid, n::Int, cl::Int)
     firstids = storedids(I, view(rows, 1, :))
     lastids = storedids(I, view(rows, 2, :))
     (firstids === nothing || lastids === nothing) && return nothing
+    # The sidecar holds the coordinate's own values, so a mapped scheme maps
+    # them too; one that names no cell of this level is a manifest declined.
+    scheme = mappedscheme(desc)
+    if scheme !== nothing
+        firstids = mappedids(grid, scheme, firstids)
+        lastids = mappedids(grid, scheme, lastids)
+        (firstids === nothing || lastids === nothing) && return nothing
+    end
     disjointrows(firstids, lastids) || return nothing
     # Zarr chunks are uniform by format, so the shape of the grid follows from
     # the two numbers the marker was believed on.
@@ -453,6 +511,15 @@ function trustedmarker(marker, desc, n::Int, cl::Int)
         get(marker, key, nothing) == want || return false
     end
     return true
+end
+
+function mappedids(grid, scheme, ids)
+    try
+        return [fromscheme(grid, scheme, x) for x in ids]
+    catch e
+        e isa DGGSFormatError || rethrow()
+        return nothing
+    end
 end
 
 # Stored ids as the grid's own integer type, or `nothing` where one of them does

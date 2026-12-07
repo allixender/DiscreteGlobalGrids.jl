@@ -87,6 +87,30 @@ else
         @test parse(Float64, facts["first_lat"]) ≈ lat atol = 1e-9
     end
 
+    @testset "xdggs opens a zuniq store on WGS84 where this package puts it" begin
+        # zuniq needs `level = null` on the coordinate, and the ellipsoid puts
+        # the centres at geodetic latitude in both readers.
+        sys = DGG.AuthalicSystem(HEALPixSystem())
+        grid = levelgrid(sys, 5)
+        cells = [cellindex(grid, i) for i in 100:7:3000]
+        v = DD.DimArray(Float32.(1:length(cells)),
+            (Cells(CellLookup(CellVector(sys, 5, cells))),); name=:v)
+        path = DGG.dggwrite(joinpath(mktempdir(), "zuniq.zarr"), v;
+            target=:xdggs, indexing_scheme=:zuniq)
+
+        facts = decode_with_xdggs(path)
+        @test facts["indexing_scheme"] == "zuniq"
+        @test facts["level"] == "None"
+        @test facts["ncells"] == string(length(cells))
+        @test facts["first_id"] == string(DGG.Encodings.toscheme(grid, :zuniq,
+            rawid(first(cells))))
+        for (which, c) in (("first", first(cells)), ("last", last(cells)))
+            lon, lat = lonlat(Tuple(cell_centroid(grid, c)))
+            @test mod(parse(Float64, facts["$(which)_lon"]) - lon + 180, 360) - 180 ≈ 0 atol = 1e-9
+            @test parse(Float64, facts["$(which)_lat"]) ≈ lat atol = 1e-9
+        end
+    end
+
     # The IGEO7 reader is the xdggs-dggrid4py plugin, which runs DGGRID and is
     # not in the conda environment above. This arm therefore runs only under an
     # interpreter named by `DGG_XDGGS_PYTHON` that can import it, with

@@ -231,6 +231,21 @@ DiscreteGlobalGrids.idvalid
 DiscreteGlobalGrids.idcell
 ```
 
+A store may keep its ids in a scheme other than the one the grid's arithmetic
+runs on. HEALPix `zuniq` is the nested id with its depth packed in, so a dense
+zuniq coordinate maps one to one onto the nested ids of its level. The mapping
+sits at the store boundary: the reader wraps the coordinate in a lazy view and
+the writer converts the ids last, so the axis, the lookups and the geometry
+only ever see nested ids.
+
+```@docs
+DiscreteGlobalGrids.Encodings.hasidscheme
+DiscreteGlobalGrids.Encodings.fromscheme
+DiscreteGlobalGrids.Encodings.toscheme
+DiscreteGlobalGrids.Encodings.zuniq_level
+DiscreteGlobalGrids.Encodings.SchemeIds
+```
+
 ## Errors
 
 One exception type, defined layer-neutrally so that the encoding and lookup

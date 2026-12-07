@@ -28,7 +28,9 @@ using DiscreteGlobalGrids: AbstractCellIndex, ArrayEntry,
     DEFAULT_WRITE_CONVENTIONS, DenseEncoding, ENCODING_REGISTRY, ImplicitEncoding,
     RangesEncoding, StoreDescription, StoreSnapshot,
     ancestor, cellaxis, chunkmanifest, encodingname, has_sorted_subtrees,
-    idcell, idranges, idtype, level, levelgrid, rawid, system, write_eligible
+    idcell, idranges, idtype, level, levelgrid, rawid, system, write_eligible,
+    ChunkManifest
+using DiscreteGlobalGrids.Encodings: hasidscheme, toscheme
 import DimensionalData as DD
 import Zarr
 
@@ -75,7 +77,7 @@ const Cube = Union{DD.AbstractDimArray,DD.AbstractDimStack}
     dggwrite(dest, stack_or_array; encoding = :auto,
              conventions = DEFAULT_WRITE_CONVENTIONS, chunks = :auto,
              merge = :mono, chunk_target = DEFAULT_CHUNK_TARGET,
-             target = nothing) -> dest
+             target = nothing, indexing_scheme = nothing) -> dest
 
 Zarr v2 implementation of `dggwrite`, including consolidated metadata.
 The generic function describes encodings, chunks, and metadata handling.
@@ -164,7 +166,8 @@ end
 
 function _write(identifier, opengroup, src; encoding=:auto,
     conventions=DEFAULT_WRITE_CONVENTIONS, chunks=:auto, merge::Symbol=:mono,
-    chunk_target::Integer=DEFAULT_CHUNK_TARGET, target::Union{Nothing,Symbol}=nothing)
+    chunk_target::Integer=DEFAULT_CHUNK_TARGET, target::Union{Nothing,Symbol}=nothing,
+    indexing_scheme::Union{Nothing,Symbol}=nothing)
 
     # Both keywords are checked whatever the encoding: `merge` only reaches the
     # ranges coordinate and `chunk_target` only the automatic plan, but a
@@ -190,6 +193,8 @@ function _write(identifier, opengroup, src; encoding=:auto,
         celldim, grid, cells = _cellaxis(src)
         isempty(cells) && throw(ArgumentError(
             "dggwrite has nothing to write: the cell axis is empty."))
+        scheme, mapped = _scheme(grid, indexing_scheme)
+        mapped && (encoding = _mapped_encoding(encoding, scheme))
         enc = _encoding(encoding, grid, cells)
         layers = _layers(src, celldim)
         celltarget = _celltarget(Int(chunk_target), layers, celldim)
@@ -207,8 +212,16 @@ function _write(identifier, opengroup, src; encoding=:auto,
         # The description first: the manifest marker records the level and the
         # grid name the axis was validated at, and those are the description's
         # to say, not the plan's.
-        desc = _description(system(grid), level(grid), enc, layers, merge)
+        desc = _description(system(grid), level(grid), enc, layers, merge, scheme)
         target === :xdggs && DGG.require_xdggs_readable(desc)
+        # Everything above ran on the grid's own ids; the store's scheme is
+        # applied last, to exactly what goes on disk.
+        if mapped
+            coord = _toscheme(grid, scheme, coord)
+            manifest = ChunkManifest(_toscheme(grid, scheme, manifest.firstids),
+                _toscheme(grid, scheme, manifest.lastids), manifest.lengths,
+                manifest.offsets, manifest.chunklength)
+        end
         arrays = _arrayplan(enc, coord, layers, celldim, plan, manifest, desc)
         snapshot = StoreSnapshot(identifier=identifier, attrs=_groupattrs(src),
             arrays=[a.entry for a in arrays])
@@ -341,6 +354,34 @@ function _encoding(spec::Symbol, grid, cells)
 end
 
 _encoding(enc::CellEncoding, grid, cells) = enc
+
+# The store's id scheme: the grid's own when none is asked for, or one the grid
+# maps its ids to (`hasidscheme`). Returns the scheme and whether it is mapped.
+function _scheme(grid, requested)
+    _, ref = _gridname(system(grid))
+    (requested === nothing || requested === ref.idscheme) && return ref.idscheme, false
+    hasidscheme(grid, requested) && return requested, true
+    throw(DGGSFormatError(check=:unsupported_indexing_scheme, declared=requested,
+        observed=ref.idscheme,
+        detail="this grid writes `$(ref.idscheme)` ids" *
+               (ref.name == "healpix" ? " or `zuniq` ids at its level" : "") *
+               "; `$requested` has no write path."))
+end
+
+# Ids in a mapped scheme go in a dense coordinate: zarr-conventions/dggs pairs
+# ranges with nested ids only, and an implicit axis has no ids at all.
+function _mapped_encoding(spec, scheme)
+    spec in (:auto, :dense) && return :dense
+    spec isa DenseEncoding && return spec
+    throw(ArgumentError(
+        "`indexing_scheme = $(repr(scheme))` writes one id per cell, which is " *
+        "`encoding = :dense`; $(repr(spec)) contradicts it."))
+end
+
+_toscheme(grid, scheme, ids::AbstractVector) =
+    [toscheme(grid, scheme, rawid_or_id(x)) for x in ids]
+rawid_or_id(x::Integer) = x
+rawid_or_id(x) = rawid(x)
 
 # xdggs reads a dense coordinate and nothing else, so under `target = :xdggs`
 # the `:auto` choice is dense and any other known encoding contradicts the
@@ -783,13 +824,13 @@ end
 
 # The grid parameters are the system's, not the cube's: a name fixes them, and
 # stamping them is what tells a store written here from one that predates it.
-function _description(sys, lev, enc, layers, merge::Symbol=:mono)
+function _description(sys, lev, enc, layers, merge::Symbol=:mono, scheme=nothing)
     name, ref = _gridname(sys)
     # The description names the registered system, and the parameters are the
     # written system's own: an `AuthalicSystem(HEALPixSystem(), t)` is a
     # `healpix` store that declares the ellipsoid of `t`.
     return DGG.withparameters(StoreDescription(gridname=name, system=ref.system,
-        idscheme=ref.idscheme, level=lev, encoding=enc,
+        idscheme=scheme === nothing ? ref.idscheme : scheme, level=lev, encoding=enc,
         coordinate=_coordinatename(enc), spatial_dimension=SPATIAL_DIMENSION,
         variables=String[n for (n, _) in layers],
         ranges_count=_ranges_count(name, enc, merge)), sys)

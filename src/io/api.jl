@@ -42,6 +42,11 @@ A `healpix` store that declares an ellipsoid reads as
 none, or a sphere, as `HEALPixSystem()`; see [`describedsystem`](@ref). `igeo7`
 is geodetic on WGS84 whatever the store declares.
 
+A dense `healpix` store in the `zuniq` scheme reads as the nested cells of its
+level; with `level = null`, as healpix-geo and xdggs write it, the level is the
+depth of the first id. A zuniq axis of several depths is refused
+(`:zuniq_level_disagreement`), and `ring` and `nuniq` stores are not read yet.
+
 `validate=:strict` validates IDs when scanning an axis. A stored chunk manifest
 can avoid that scan; `:scan` forces it. `:lazy` samples IDs instead.
 A supplied [`StoreDescription`](@ref) bypasses metadata detection, not mechanical
@@ -55,7 +60,8 @@ dggread(args...; kwargs...) = _needs_zarr("dggread")
 """
     dggwrite(dest, stack_or_array; encoding = :auto,
              conventions = DEFAULT_WRITE_CONVENTIONS, chunks = :auto,
-             merge = :mono, chunk_target = 1_000_000, target = nothing) -> dest
+             merge = :mono, chunk_target = 1_000_000, target = nothing,
+             indexing_scheme = nothing) -> dest
 
 Write a `DimArray` or `DimStack` with a cell lookup to a Zarr v2 store.
 Requires `using Zarr`. `dest` is a local directory or writable `Zarr.ZGroup`;
@@ -71,6 +77,12 @@ declares how its intervals count: `ranges_count = "structural"` for `:mono` and
 `:step`, `"existence"` for `:rank`. [`dggread`](@ref) checks it.
 `AuthalicSystem(HEALPixSystem(), t)` is written as `healpix` with the ellipsoid
 of `t` declared.
+
+`indexing_scheme` is the grid's own scheme when `nothing`. For HEALPix,
+`indexing_scheme=:zuniq` stores zuniq ids in a dense coordinate: the `dggs`
+object keeps `refinement_level`, and the xdggs coordinate attributes say
+`level = null`, which xdggs requires for a uniq scheme. Ranges and implicit
+encodings contradict it.
 
 `target=:xdggs` writes a store the Python package xdggs opens with
 `xdggs.decode`: the dense encoding, and a grid that xdggs or one of its plugins

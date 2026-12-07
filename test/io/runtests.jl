@@ -33,6 +33,8 @@ using .ChunkedLookups
     include("ranges_count.jl")
     # The reference body of a HEALPix store picks its frame.
     include("healpix_ellipsoid.jl")
+    # HEALPix zuniq ids at one level, mapped at the store boundary.
+    include("zuniq.jl")
     include("subzone_store.jl")
     # A stored axis as a region, and the traversal that follows its chunks.
     # Both round-trip through a real store, so both live behind the same skip.

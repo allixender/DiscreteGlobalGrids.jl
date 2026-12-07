@@ -808,6 +808,10 @@ function encode!(c::XdggsConvention, s::StoreSnapshot, d::StoreDescription)
     # Only grid keys, and only the ones the reader's dataclass takes.
     attrs["grid_name"] = d.gridname
     d.level === nothing || (attrs["level"] = d.level)
+    # xdggs refuses a level with a uniq scheme (the id carries it) and has no
+    # default for the key, so it is written, as null. The `dggs` object keeps
+    # the integer: zarr-conventions/dggs reads it as constant-sized cells.
+    d.gridname == "healpix" && d.idscheme === :zuniq && (attrs["level"] = nothing)
     if d.gridname == "healpix"
         d.idscheme === nothing || (attrs["indexing_scheme"] = String(d.idscheme))
         ell = d.ellipsoid === nothing ? nothing : xdggs_ellipsoid_attrs(d.ellipsoid)

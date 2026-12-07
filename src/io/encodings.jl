@@ -45,6 +45,7 @@ export ENCODING_REGISTRY, encodingname, register_encoding!
 export idrank, idselect, idcount_between, idvalid, idcell, idtype, idlevel, idslot
 export structural_count_between, RANGES_COUNTS
 export idranges, write_eligible, validate_ranges, checkrangescount, cellaxis, storedid
+export hasidscheme, fromscheme, toscheme, SchemeIds, zuniq_level
 
 # ===========================================================================
 # The grid side: id arithmetic over one complete level
@@ -408,6 +409,115 @@ idvalid(grid::AuthalicGrid, id::Integer) = idvalid(parent(grid), id)
 idlevel(grid::AuthalicGrid, id::Integer) = idlevel(parent(grid), id)
 structural_count_between(grid::AuthalicGrid, lo::Integer, hi::Integer) =
     structural_count_between(parent(grid), lo, hi)
+
+# --- stored id schemes: another packing of the same cells -------------------
+#
+# A store may keep its ids in a scheme other than the one the grid's arithmetic
+# runs on: HEALPix `zuniq` is nested ids with the level packed in. The mapping
+# sits at the store boundary, in both directions, so the axis, the lookups and
+# the geometry never see a stored id.
+
+"""
+    hasidscheme(grid::AbstractGrid, scheme::Symbol) -> Bool
+
+Whether stored ids in `scheme` map onto the ids of `grid` one to one, through
+[`fromscheme`](@ref) and [`toscheme`](@ref). The grid's own scheme needs no
+mapping and answers `false` here; currently the one mapped scheme is HEALPix
+`:zuniq` at a fixed level.
+"""
+hasidscheme(::AbstractGrid, ::Symbol) = false
+
+"""
+    fromscheme(grid::AbstractGrid, scheme::Symbol, x::Integer) -> id
+
+The id of `grid` that the stored id `x`, written in `scheme`, names. A stored id
+that names no cell of the grid's level is a `DGGSFormatError`.
+"""
+function fromscheme end
+
+"""
+    toscheme(grid::AbstractGrid, scheme::Symbol, id::Integer) -> stored id
+
+The inverse of [`fromscheme`](@ref): the id of `grid` as `scheme` stores it.
+"""
+function toscheme end
+
+# HEALPix `zuniq` (healpix-geo, xdggs): the nested id at depth `d` packed with a
+# sentinel bit at depth 29, `((ipix << 1) | 1) << 2(29 - d)`. The trailing zeros
+# say the depth, so one id names its own level.
+const ZUNIQ_DEPTH = 29
+
+"""
+    zuniq_level(x::Integer) -> Union{Int, Nothing}
+
+The HEALPix depth a `zuniq` id is packed at, or `nothing` when `x` is no zuniq
+id: non-positive, an odd number of trailing zeros, or a nested part outside
+`0:12*4^d-1`.
+"""
+function zuniq_level(x::Integer)
+    x > 0 || return nothing
+    t = trailing_zeros(x)
+    (iseven(t) && t <= 2ZUNIQ_DEPTH) || return nothing
+    d = ZUNIQ_DEPTH - t ÷ 2
+    (x >> (t + 1)) < 12 * (Int64(4)^d) || return nothing
+    return d
+end
+
+hasidscheme(::_HPXGrid, scheme::Symbol) = scheme === :zuniq
+
+toscheme(grid::_HPXGrid, scheme::Symbol, id::Integer) =
+    (_checkscheme(grid, scheme);
+    ((Int64(id) << 1) | 1) << (2 * (ZUNIQ_DEPTH - level(grid))))
+
+function fromscheme(grid::_HPXGrid, scheme::Symbol, x::Integer)
+    _checkscheme(grid, scheme)
+    z = storedid(Int64, x)
+    d = zuniq_level(z)
+    d === nothing && throw(DGGSFormatError(check=:invalid_zuniq_id, observed=x,
+        detail="$x is no HEALPix zuniq id: it packs a nested id with a sentinel " *
+               "bit, `((ipix << 1) | 1) << 2(29 - depth)`, and this value has none."))
+    d == level(grid) || throw(DGGSFormatError(check=:zuniq_level_disagreement,
+        declared=level(grid), observed=d,
+        detail="the zuniq id $x is a depth-$d cell and the axis is read at level " *
+               "$(level(grid)). A zuniq axis of cells at several depths is " *
+               "multi-order, which is not read yet."))
+    return z >> (2 * (ZUNIQ_DEPTH - d) + 1)
+end
+
+@noinline _checkscheme(grid, scheme) = hasidscheme(grid, scheme) ||
+    throw(DGGSFormatError(check=:unsupported_indexing_scheme, declared=scheme,
+        observed=string(nameof(typeof(grid))),
+        detail="ids in `$scheme` have no mapping onto this grid's ids."))
+
+hasidscheme(grid::AuthalicGrid, scheme::Symbol) = hasidscheme(parent(grid), scheme)
+fromscheme(grid::AuthalicGrid, scheme::Symbol, x::Integer) =
+    fromscheme(parent(grid), scheme, x)
+toscheme(grid::AuthalicGrid, scheme::Symbol, id::Integer) =
+    toscheme(parent(grid), scheme, id)
+
+"""
+    SchemeIds(stored::AbstractVector, grid, scheme) <: AbstractVector
+
+A stored id array read as the ids of `grid`, lazily: each slice is read from
+`stored` and mapped through [`fromscheme`](@ref), so a Zarr coordinate stays on
+disk until a chunk is asked for, exactly as the unmapped array would.
+"""
+struct SchemeIds{I,V<:AbstractVector,G} <: AbstractVector{I}
+    stored::V
+    grid::G
+    scheme::Symbol
+end
+
+function SchemeIds(stored::AbstractVector, grid::AbstractGrid, scheme::Symbol)
+    _checkscheme(grid, scheme)
+    return SchemeIds{idtype(grid),typeof(stored),typeof(grid)}(stored, grid, scheme)
+end
+
+Base.size(v::SchemeIds) = size(v.stored)
+Base.IndexStyle(::Type{<:SchemeIds}) = IndexLinear()
+Base.getindex(v::SchemeIds, i::Int) = fromscheme(v.grid, v.scheme, v.stored[i])
+Base.getindex(v::SchemeIds{I}, r::AbstractUnitRange{<:Integer}) where {I} =
+    I[fromscheme(v.grid, v.scheme, x) for x in v.stored[r]]
 
 # ===========================================================================
 # The encoding side

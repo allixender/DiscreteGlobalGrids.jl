@@ -151,9 +151,14 @@ DD.metadata(st)["parameter_notes"]          # non-empty = the store's placement/
 `healpix` stores follow the convention's reference body: no ellipsoid, or a
 sphere, reads as `HEALPixSystem()`; a declared ellipsoid reads as
 `AuthalicSystem(HEALPixSystem(), t)` (healpix-geo / xdggs semantics), and
-`dggwrite` of an authalic HEALPix grid declares its ellipsoid. Only the
-`nested` indexing scheme is readable; `ring`, `nuniq` and `zuniq` stores are
-refused for now.
+`dggwrite` of an authalic HEALPix grid declares its ellipsoid.
+
+Indexing schemes: `nested` is the grid's own. `zuniq` at one level reads and
+writes as a dense coordinate, `dggwrite(path, A; indexing_scheme = :zuniq)`.
+The ids map to nested at the store boundary (`Encodings.SchemeIds`), so axes
+and lookups stay nested. A zuniq store with `level = null` (healpix-geo, xdggs)
+reads at the depth of its first id, and an axis mixing depths is refused
+(`:zuniq_level_disagreement`). `ring` and `nuniq` are still refused.
 
 ## Tests
 
