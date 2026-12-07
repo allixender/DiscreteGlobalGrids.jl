@@ -136,11 +136,18 @@ DD.metadata(st)["parameter_notes"]          # non-empty = the store's placement/
 
 ## Limits and errors to expect
 
-- **Ranges across a pentagon's deleted branch.** A store whose `[start, stop]`
-  rows enclose phantom slots (possible in global stores written by other tools)
-  is refused with `DGGSFormatError(check = :structural_phantom_slots)`. Reading
-  those needs a data view that skips the slots, which does not exist yet. Stores
-  written here never contain such rows.
+- **Ranges across a pentagon's deleted branch.** Z7 intervals count two ways:
+  the cells that exist (`10·7^L+2` per level) or the structural slots
+  (`12·7^L`, one per digit string, including the slots under each pentagon's
+  deleted digit). A store whose arrays are as long as the structural count, with
+  phantom slots inside its rows, holds a fill value at each phantom. The gridlook
+  demo stores are like this: a whole level as one row, `ranges_count =
+  "structural"` at the group's top level. `dggread` reads such a store as its
+  cells, with the layers viewed lazily past the phantom slots. It is refused only
+  when it declares `ranges_count = "existence"`, or when its length is neither
+  count. Stores written here (`merge = :mono`) never contain such rows, so for
+  them the two counts agree. gridlook ignores `ranges_count` and always counts
+  structurally, so do not hand it stores written with `merge = :rank`.
 - One refinement level per store. Mixed-level axes are not read or written.
 - `AuthalicSystem(ISEA7HSystem())` cannot be written (`:unknown_grid_name`):
   no store name means that frame.

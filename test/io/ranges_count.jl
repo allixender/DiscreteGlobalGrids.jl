@@ -81,7 +81,8 @@ end
         @test checkrangescount(g, starts, stops, total, 3432, nothing) === nothing
         e = thrown(() -> checkrangescount(g, starts, stops, total, 3000, :existence))
         @test e isa DGGSFormatError && e.check === :count_mismatch
-        # structural with phantom slots inside: not readable yet, said so
+        # structural with phantom slots inside: an axis of cells alone cannot
+        # skip them (dggread can, through a data view; see below), said so
         e = thrown(() -> checkrangescount(g, starts, stops, total, 4116, :structural))
         @test e isa DGGSFormatError && e.check === :structural_phantom_slots
         @test e.observed == 3432
@@ -138,6 +139,71 @@ end
             path = joinpath(mktempdir(), "rc_dense.zarr")
             DGG.dggwrite(path, stack; encoding=:dense)
             @test !haskey(Zarr.zopen(path).attrs["dggs"], "ranges_count")
+        end
+
+        # The layout of the gridlook demo stores and the Python IGEO7 tools: the
+        # whole level as one interval, a value per structural slot, NaN at the
+        # pentagon phantoms, `ranges_count` beside the `dggs` object.
+        function phantomstore(L; inner=nothing, outer=nothing, n=nothing)
+            g = levelgrid(SYS, L)
+            lo, hi = idselect(g, 0), idselect(g, DGG.ncells(g) - 1)
+            slots = structural_count_between(g, lo, hi)
+            real = Set(idslot(g, rawid(DGG.cellindex(g, k))) for k in 1:DGG.ncells(g))
+            vals = Float32[m in real ? Float32(m) : NaN32 for m in 0:slots-1]
+            n === nothing || (vals = vals[1:n])
+            path = joinpath(mktempdir(), "phantom.zarr")
+            dggs = Dict{String,Any}("name" => "igeo7", "refinement_level" => L,
+                "spatial_dimension" => "cell_ids", "coordinate" => "cell_id_ranges",
+                "compression" => "ranges")
+            inner === nothing || (dggs["ranges_count"] = inner)
+            attrs = Dict{String,Any}("dggs" => dggs,
+                "zarr_conventions" => Any[deepcopy(DGG.ZARR_DGGS_DECLARATION)])
+            outer === nothing || (attrs["ranges_count"] = outer)
+            z = Zarr.zgroup(path; attrs)
+            r = Zarr.zcreate(UInt64, z, "cell_id_ranges", 2, 1; chunks=(2, 1),
+                attrs=Dict("_ARRAY_DIMENSIONS" => ["ranges", "bounds"]))
+            r[:, :] = reshape([lo, hi], 2, 1)
+            v = Zarr.zcreate(Float32, z, "noise", length(vals); chunks=(100,),
+                fill_value=NaN32, attrs=Dict("_ARRAY_DIMENSIONS" => ["cell_ids"]))
+            v[:] = vals
+            Zarr.consolidate_metadata(z)
+            return path, g, slots
+        end
+
+        @testset "a structural store with phantom slots reads as its cells" begin
+            for (inner, outer) in ((nothing, "structural"), ("structural", nothing),
+                ("structural", "structural"), (nothing, nothing))
+                path, g, slots = phantomstore(3; inner, outer)
+                @test slots == 12 * 7^3
+                back = dggread(path)
+                lk = DD.lookup(back, Cells)
+                @test length(lk) == DGG.ncells(g) == 3432
+                @test collect(lk) == [DGG.cellindex(g, k) for k in 1:3432]
+                # each cell's value is the one at its own structural slot
+                vals = Array(back[:noise])
+                @test vals == Float32[idslot(g, rawid(c)) for c in lk]
+                @test !any(isnan, vals)
+                c = DGG.cellindex(g, 2000)
+                @test back[:noise][Cells(DD.At(c))] == Float32(idslot(g, rawid(c)))
+                @test DD.metadata(back)["description"].ranges_count ===
+                      (inner === nothing && outer === nothing ? nothing : :structural)
+            end
+        end
+
+        @testset "a phantom store that says otherwise is refused" begin
+            # declared existence, length structural
+            path, _, _ = phantomstore(2; outer="existence")
+            e = thrown(() -> dggread(path))
+            @test e isa DGGSFormatError && e.check === :count_mismatch
+            # the two places disagree
+            path, _, _ = phantomstore(2; inner="structural", outer="existence")
+            e = thrown(() -> dggread(path))
+            @test e isa DGGSFormatError && e.check === :ranges_count_disagreement
+            # a length that is neither count
+            path, _, _ = phantomstore(2; n=500)
+            e = thrown(() -> dggread(path))
+            @test e isa DGGSFormatError && e.check in (:count_mismatch,
+                :dimension_length_disagreement)
         end
 
         @testset "an unknown ranges_count is refused" begin

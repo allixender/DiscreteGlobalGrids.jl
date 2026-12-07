@@ -870,9 +870,11 @@ function checkrangescount(grid::AbstractGrid, starts::AbstractVector,
                 detail="$what. $phantoms positions inside its intervals are " *
                        "pentagon deleted-branch slots that name no cell of level " *
                        "$(level(grid)), and the data arrays hold a value for each. " *
-                       "Reading such a store needs a data view that skips those " *
-                       "slots, which this reader does not have yet. Ranges " *
-                       "written with `merge = :mono` or `:step` never cross such a slot."))
+                       "An axis of cells alone cannot skip those slots: `dggread` " *
+                       "reads such a store through a data view that does, and " *
+                       "`cellaxis` builds its cells with the existence count as " *
+                       "`declared_length`. Ranges written with `merge = :mono` or " *
+                       "`:step` never cross such a slot."))
         end
     end
     declared === nothing || checkcount(grid, total, declared)

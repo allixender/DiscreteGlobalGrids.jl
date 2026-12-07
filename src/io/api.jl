@@ -49,6 +49,11 @@ depth of the first id. A zuniq axis of several depths is refused
 reads as the ascending nested axis, with every layer viewed lazily through the
 permutation from axis position to store position. `nuniq` is not read.
 
+An `igeo7` ranges store whose arrays hold a value per structural slot,
+including the pentagon phantom slots inside its intervals (`ranges_count =
+"structural"`, declared in the `dggs` object or at the group's top level, or
+undeclared), reads as its cells with every layer viewed past those slots.
+
 `validate=:strict` validates IDs when scanning an axis. A stored chunk manifest
 can avoid that scan; `:scan` forces it. `:lazy` samples IDs instead.
 A supplied [`StoreDescription`](@ref) bypasses metadata detection, not mechanical

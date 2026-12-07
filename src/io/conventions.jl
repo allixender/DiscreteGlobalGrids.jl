@@ -277,6 +277,20 @@ function _ranges_count(x, store, convs)
         detail="`ranges_count` is one of " * join(String.(RANGES_COUNTS), ", ") * "."))
 end
 
+# The declaration in the `dggs` object, or beside it at the group's top level,
+# where the Python IGEO7 tools put it (with `cells`, `slots`, `phantom_slots`).
+# Two places that disagree are a store contradicting itself.
+function _ranges_count(dggs::AbstractDict, group::AbstractDict, store, convs)
+    inner = _ranges_count(get(dggs, "ranges_count", nothing), store, convs)
+    outer = _ranges_count(get(group, "ranges_count", nothing), store, convs)
+    (inner === nothing || outer === nothing || inner === outer) &&
+        return something(inner, outer, Some(nothing))
+    throw(DGGSFormatError(check=:ranges_count_disagreement, store=store,
+        conventions=convs, declared=inner, observed=outer,
+        detail="the `dggs` object says `ranges_count = $(inner)` and the group's " *
+               "own attributes say `$(outer)`."))
+end
+
 """
     parse_orientation(dggs; store = "", conventions = String[]) -> Union{GridOrientation, Nothing}
 
@@ -666,7 +680,7 @@ function decode(c::ZarrDGGSConvention, s::StoreSnapshot, ::Detection)
                   arrays_on(s, spatial; exclude=(coordinate,)),
         ellipsoid=parse_ellipsoid(get(dggs, "ellipsoid", nothing); store, conventions=convs),
         orientation=parse_orientation(dggs; store, conventions=convs),
-        ranges_count=_ranges_count(get(dggs, "ranges_count", nothing), store, convs),
+        ranges_count=_ranges_count(dggs, s.attrs, store, convs),
         provenance=Dict{String,Any}(conventionname(c) => deepcopy(dggs)))
 end
 

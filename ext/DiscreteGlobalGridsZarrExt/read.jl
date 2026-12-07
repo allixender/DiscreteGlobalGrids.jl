@@ -17,7 +17,8 @@ using DiscreteGlobalGrids: StoreDescription, DGGSFormatError, Cells,
     ChunkManifest, ChunkedCellLookup, with_store_context, arrays_on, getarray, ncells
 using DiscreteGlobalGrids.Encodings: CellEncoding, DenseEncoding, RangesEncoding,
     ImplicitEncoding, cellaxis, encodingname, idtype, hasidscheme, fromscheme,
-    toscheme, SchemeIds, zuniq_level, preservesorder
+    toscheme, SchemeIds, zuniq_level, preservesorder, idcount_between,
+    structural_count_between, idslot
 
 """
     LAZY_SAMPLES
@@ -217,6 +218,10 @@ function assemble(group, snap, desc, names, vars, lazy, validate, samples)
     scheme = mappedscheme(desc)
     axis, positions = if scheme !== nothing && !preservesorder(grid, scheme)
         reorderedaxis(desc.encoding, grid, group, snap, desc, n, scheme)
+    elseif desc.encoding isa RangesEncoding
+        # A structural ranges store may hold a slot for each pentagon phantom
+        # inside its intervals; the axis is the cells, and the layers skip them.
+        rangesaxis(desc.encoding, grid, group, snap, desc, n)
     else
         storedaxis(desc.encoding, grid, group, snap, desc, n, validate, samples), nothing
     end
@@ -446,6 +451,67 @@ end
 
 reorderedaxis(enc::CellEncoding, grid, group, snap, desc, n, scheme) =
     (unmapped(enc, desc); nothing)
+
+"""
+    rangesaxis(encoding, grid, group, snapshot, desc, n) -> (axis, positions)
+
+The axis of a ranges store, and `positions` when its data are laid out on the
+structural line rather than one value per cell.
+
+Z7 intervals can be counted two ways ([`RANGES_COUNTS`](@ref
+DiscreteGlobalGrids.RANGES_COUNTS)): by the cells inside them, or by the
+well-formed digit strings, which include the slots under each pentagon's
+deleted digit. A store whose arrays are as long as the structural count, with
+phantom slots inside its intervals, keeps a (fill) value at each phantom slot —
+the layout gridlook and the Python IGEO7 tools read, and the natural one for a
+global store written as a single interval. Unless the store declares
+`ranges_count = "existence"`, that store is read as its cells, with every layer
+viewed through the slot of each cell; `positions` is `nothing` otherwise.
+"""
+function rangesaxis(enc::RangesEncoding, grid, group, snap, desc, n)
+    unmapped(enc, desc)
+    R = permutedims(Array(coordinatearray(group, snap, desc, 2)))
+    layout = phantomlayout(grid, R, n, desc.ranges_count)
+    layout === nothing && return cellaxis(enc, grid, R; declared_length=n,
+        ranges_count=desc.ranges_count), nothing
+    axis = cellaxis(enc, grid, R; declared_length=layout.cells, ranges_count=:existence)
+    return axis, slotpositions(grid, axis, layout.starts, layout.stops)
+end
+
+# The two counts of the intervals, when the store's length is the structural one
+# and differs from the cells it holds; `nothing` for every other store, which
+# the ordinary path validates and refuses by its own rules.
+function phantomlayout(grid, R, n, ranges_count)
+    ranges_count === :existence && return nothing
+    size(R, 2) == 2 || return nothing
+    I = idtype(grid)
+    starts = I[DiscreteGlobalGrids.Encodings.storedid(I, x) for x in view(R, :, 1)]
+    stops = I[DiscreteGlobalGrids.Encodings.storedid(I, x) for x in view(R, :, 2)]
+    all(i -> stops[i] >= starts[i], eachindex(starts)) || return nothing
+    cells = sum((idcount_between(grid, a, b) for (a, b) in zip(starts, stops)); init=0)
+    slots = sum((structural_count_between(grid, a, b) for (a, b) in zip(starts, stops));
+        init=0)
+    (slots != cells && n == slots) || return nothing
+    return (; cells, slots, starts, stops)
+end
+
+# The store index of each cell: the slots of the intervals before its own, plus
+# its distance from its interval's start on the structural line (`idslot`).
+function slotpositions(grid, axis, starts, stops)
+    positions = Vector{Int}(undef, length(axis))
+    cells = Iterators.Stateful(axis)
+    k = 0
+    before = 0
+    for (a, b) in zip(starts, stops)
+        base = before - idslot(grid, a)
+        for _ in 1:idcount_between(grid, a, b)
+            k += 1
+            positions[k] = base + idslot(grid, DiscreteGlobalGrids.rawid(popfirst!(cells))) + 1
+        end
+        before += structural_count_between(grid, a, b)
+    end
+    return positions
+end
 
 # A layer as the axis reads it: unchanged, or viewed through the positions along
 # its cell dimension, which stays lazy over a Zarr array.
