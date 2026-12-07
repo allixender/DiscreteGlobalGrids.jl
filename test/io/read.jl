@@ -615,11 +615,11 @@ end
     end
 end
 
-@testset "a healpix store is read nested, and refused in ring" begin
+@testset "a healpix store is read nested, ring reordered, nuniq refused" begin
     mktempdir() do dir
         grid = levelgrid(HEALPixSystem(), 2)
         n = ncells(grid)
-        for scheme in ("nested", "ring")
+        for scheme in ("nested", "ring", "nuniq")
             g = Zarr.zgroup(joinpath(dir, scheme * ".zarr"); attrs=d())
             c = Zarr.zcreate(Int64, g, "cell_ids", n; chunks=(64,),
                 attrs=merge(adims("cell_ids"), d("grid_name" => "healpix",
@@ -633,10 +633,18 @@ end
         @test collect(DD.lookup(st[:t2m], Cells)) == [cellindex(grid, i) for i in 1:n]
         @test st[:t2m][Cells(DD.At(cellindex(grid, 42)))] == 42.0f0
 
-        # The same integers in another order are another axis, and reading them
-        # as nested would misplace every cell without saying so.
+        # The same integers in another order are another axis: read as the
+        # nested axis, with each cell's value taken from its ring position.
+        st = dggread(joinpath(dir, "ring.zarr"))
+        @test collect(DD.lookup(st[:t2m], Cells)) == [cellindex(grid, i) for i in 1:n]
+        ring(p) = DGG.Encodings.toscheme(grid, :ring, p)
+        @test Array(st[:t2m]) == Float32[ring(p) + 1 for p in 0:n-1]
+        @test st[:t2m][Cells(DD.At(cellindex(grid, 43)))] == Float32(ring(42) + 1)
+
+        # A scheme with no mapping is refused rather than read as nested, which
+        # would misplace every cell without saying so.
         err = try
-            dggread(joinpath(dir, "ring.zarr"))
+            dggread(joinpath(dir, "nuniq.zarr"))
         catch e
             e
         end

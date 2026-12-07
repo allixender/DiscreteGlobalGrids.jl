@@ -32,6 +32,8 @@ import ..DiscreteGlobalGrids: AbstractGrid, AbstractCellIndex, AuthalicGrid,
 # The Z7 digit tables, validity predicate and inverse-rank walk are the system's
 # own; this file adds only the rank that is total on ids naming no cell.
 import ..DiscreteGlobalGrids: IGeo7
+# The ring <-> nested codec is the HEALPix system's own chart arithmetic.
+import ..DiscreteGlobalGrids: HEALPix
 # From `errors.jl`, which the including module reads before this file.
 import ..DGGSFormatError
 
@@ -45,7 +47,7 @@ export ENCODING_REGISTRY, encodingname, register_encoding!
 export idrank, idselect, idcount_between, idvalid, idcell, idtype, idlevel, idslot
 export structural_count_between, RANGES_COUNTS
 export idranges, write_eligible, validate_ranges, checkrangescount, cellaxis, storedid
-export hasidscheme, fromscheme, toscheme, SchemeIds, zuniq_level
+export hasidscheme, fromscheme, toscheme, SchemeIds, zuniq_level, preservesorder
 
 # ===========================================================================
 # The grid side: id arithmetic over one complete level
@@ -422,8 +424,9 @@ structural_count_between(grid::AuthalicGrid, lo::Integer, hi::Integer) =
 
 Whether stored ids in `scheme` map onto the ids of `grid` one to one, through
 [`fromscheme`](@ref) and [`toscheme`](@ref). The grid's own scheme needs no
-mapping and answers `false` here; currently the one mapped scheme is HEALPix
-`:zuniq` at a fixed level.
+mapping and answers `false` here. HEALPix maps `:zuniq` at a fixed level and
+`:ring` (0-based); [`preservesorder`](@ref) says which of them keeps the
+grid's order.
 """
 hasidscheme(::AbstractGrid, ::Symbol) = false
 
@@ -463,14 +466,31 @@ function zuniq_level(x::Integer)
     return d
 end
 
-hasidscheme(::_HPXGrid, scheme::Symbol) = scheme === :zuniq
+"""
+    preservesorder(grid::AbstractGrid, scheme::Symbol) -> Bool
 
-toscheme(grid::_HPXGrid, scheme::Symbol, id::Integer) =
-    (_checkscheme(grid, scheme);
-    ((Int64(id) << 1) | 1) << (2 * (ZUNIQ_DEPTH - level(grid))))
+Whether [`toscheme`](@ref) is increasing, so that an ascending axis is
+ascending in `scheme` too and a store keeps its cells in the grid's order.
+`zuniq` at one level is; HEALPix `ring` is not, and a ring store holds its
+cells, and the data on them, in another order.
+"""
+preservesorder(grid::AbstractGrid, scheme::Symbol) = scheme !== :ring
+
+hasidscheme(::_HPXGrid, scheme::Symbol) = scheme === :zuniq || scheme === :ring
+
+function toscheme(grid::_HPXGrid, scheme::Symbol, id::Integer)
+    _checkscheme(grid, scheme)
+    # healpy, healpix-geo and xdggs number ring pixels from 0; the system's own
+    # `HEALPixRingIndex` follows Healpix.jl and numbers them from 1.
+    scheme === :ring && return HEALPix.nested_to_ring(Int64(id), nside(grid)) - 1
+    return ((Int64(id) << 1) | 1) << (2 * (ZUNIQ_DEPTH - level(grid)))
+end
+
+nside(grid::_HPXGrid) = Int64(2)^level(grid)
 
 function fromscheme(grid::_HPXGrid, scheme::Symbol, x::Integer)
     _checkscheme(grid, scheme)
+    scheme === :ring && return _fromring(grid, x)
     z = storedid(Int64, x)
     d = zuniq_level(z)
     d === nothing && throw(DGGSFormatError(check=:invalid_zuniq_id, observed=x,
@@ -484,12 +504,22 @@ function fromscheme(grid::_HPXGrid, scheme::Symbol, x::Integer)
     return z >> (2 * (ZUNIQ_DEPTH - d) + 1)
 end
 
+function _fromring(grid::_HPXGrid, x::Integer)
+    r = storedid(Int64, x)
+    0 <= r < ncells(grid) || throw(DGGSFormatError(check=:invalid_cell_id,
+        declared=level(grid), observed=x,
+        detail="$x is no 0-based HEALPix ring id at level $(level(grid)), which " *
+               "runs 0:$(ncells(grid) - 1)."))
+    return HEALPix.ring_to_nested(r + 1, nside(grid))
+end
+
 @noinline _checkscheme(grid, scheme) = hasidscheme(grid, scheme) ||
     throw(DGGSFormatError(check=:unsupported_indexing_scheme, declared=scheme,
         observed=string(nameof(typeof(grid))),
         detail="ids in `$scheme` have no mapping onto this grid's ids."))
 
 hasidscheme(grid::AuthalicGrid, scheme::Symbol) = hasidscheme(parent(grid), scheme)
+preservesorder(grid::AuthalicGrid, scheme::Symbol) = preservesorder(parent(grid), scheme)
 fromscheme(grid::AuthalicGrid, scheme::Symbol, x::Integer) =
     fromscheme(parent(grid), scheme, x)
 toscheme(grid::AuthalicGrid, scheme::Symbol, id::Integer) =

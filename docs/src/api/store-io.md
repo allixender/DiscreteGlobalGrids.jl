@@ -238,8 +238,17 @@ sits at the store boundary: the reader wraps the coordinate in a lazy view and
 the writer converts the ids last, so the axis, the lookups and the geometry
 only ever see nested ids.
 
+HEALPix `ring` (0-based, as healpy, healpix-geo and xdggs number it) does not
+keep the nested order, and a cell axis is ascending in nested order throughout
+this package. A ring store is therefore read as the nested axis with each layer
+viewed lazily through the permutation to its store positions, and written with
+the layers reordered on the way out. A whole level is healpy's map layout, an
+implicit store whose index is the ring id; a partial axis is a dense coordinate
+ascending in ring order.
+
 ```@docs
 DiscreteGlobalGrids.Encodings.hasidscheme
+DiscreteGlobalGrids.Encodings.preservesorder
 DiscreteGlobalGrids.Encodings.fromscheme
 DiscreteGlobalGrids.Encodings.toscheme
 DiscreteGlobalGrids.Encodings.zuniq_level

@@ -45,7 +45,9 @@ is geodetic on WGS84 whatever the store declares.
 A dense `healpix` store in the `zuniq` scheme reads as the nested cells of its
 level; with `level = null`, as healpix-geo and xdggs write it, the level is the
 depth of the first id. A zuniq axis of several depths is refused
-(`:zuniq_level_disagreement`), and `ring` and `nuniq` stores are not read yet.
+(`:zuniq_level_disagreement`). A `ring` store (0-based ids, dense or implicit)
+reads as the ascending nested axis, with every layer viewed lazily through the
+permutation from axis position to store position. `nuniq` is not read.
 
 `validate=:strict` validates IDs when scanning an axis. A stored chunk manifest
 can avoid that scan; `:scan` forces it. `:lazy` samples IDs instead.
@@ -82,7 +84,10 @@ of `t` declared.
 `indexing_scheme=:zuniq` stores zuniq ids in a dense coordinate: the `dggs`
 object keeps `refinement_level`, and the xdggs coordinate attributes say
 `level = null`, which xdggs requires for a uniq scheme. Ranges and implicit
-encodings contradict it.
+encodings contradict it. `indexing_scheme=:ring` writes 0-based ring ids and
+the layers in ring order: a whole level as an implicit store whose index is the
+ring id (healpy's map layout), anything less as a dense coordinate ascending in
+ring order. Ranges contradict it.
 
 `target=:xdggs` writes a store the Python package xdggs opens with
 `xdggs.decode`: the dense encoding, and a grid that xdggs or one of its plugins

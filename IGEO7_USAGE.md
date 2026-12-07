@@ -158,7 +158,13 @@ writes as a dense coordinate, `dggwrite(path, A; indexing_scheme = :zuniq)`.
 The ids map to nested at the store boundary (`Encodings.SchemeIds`), so axes
 and lookups stay nested. A zuniq store with `level = null` (healpix-geo, xdggs)
 reads at the depth of its first id, and an axis mixing depths is refused
-(`:zuniq_level_disagreement`). `ring` and `nuniq` are still refused.
+(`:zuniq_level_disagreement`).
+
+`ring` (0-based, healpy order) reads and writes too, for spherical-harmonic
+work: `dggwrite(path, A; indexing_scheme = :ring)` on a whole level gives an
+implicit store whose index is the ring id, a partial axis a dense one. Reading
+a ring store gives the usual nested `Cells` axis, and the layers are lazy views
+through the ring permutation. `nuniq` is refused.
 
 ## Tests
 

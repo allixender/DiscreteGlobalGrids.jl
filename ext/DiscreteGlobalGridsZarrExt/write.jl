@@ -30,7 +30,7 @@ using DiscreteGlobalGrids: AbstractCellIndex, ArrayEntry,
     ancestor, cellaxis, chunkmanifest, encodingname, has_sorted_subtrees,
     idcell, idranges, idtype, level, levelgrid, rawid, system, write_eligible,
     ChunkManifest
-using DiscreteGlobalGrids.Encodings: hasidscheme, toscheme
+using DiscreteGlobalGrids.Encodings: hasidscheme, toscheme, preservesorder
 import DimensionalData as DD
 import Zarr
 
@@ -194,11 +194,18 @@ function _write(identifier, opengroup, src; encoding=:auto,
         isempty(cells) && throw(ArgumentError(
             "dggwrite has nothing to write: the cell axis is empty."))
         scheme, mapped = _scheme(grid, indexing_scheme)
-        mapped && (encoding = _mapped_encoding(encoding, scheme))
+        # A scheme that reorders the cells (HEALPix ring) writes them, and the
+        # data on them, in its own order.
+        reorders = mapped && !preservesorder(grid, scheme)
+        mapped && (encoding = _mapped_encoding(encoding, scheme, grid, cells, reorders))
         enc = _encoding(encoding, grid, cells)
         layers = _layers(src, celldim)
         celltarget = _celltarget(Int(chunk_target), layers, celldim)
-        plan = _chunkplan(chunks, grid, cells, celltarget)
+        # Subtree-aligned chunks are a property of the grid's order; in ring
+        # order they mean nothing, so the plan is a plain length.
+        plan = reorders && chunks === :auto ?
+               WriteChunkPlan(clamp(celltarget, 1, length(cells)), nothing, false) :
+               _chunkplan(chunks, grid, cells, celltarget)
 
         # The coordinate is computed once and used twice: it is the array that
         # goes on disk, and it is what the axis is rebuilt from. `cellaxis` is
@@ -216,13 +223,22 @@ function _write(identifier, opengroup, src; encoding=:auto,
         target === :xdggs && DGG.require_xdggs_readable(desc)
         # Everything above ran on the grid's own ids; the store's scheme is
         # applied last, to exactly what goes on disk.
-        if mapped
+        order = nothing
+        if reorders
+            # The stored order is ascending in the scheme; `order[j]` is the
+            # axis index of the j-th stored cell, for the ids and every layer.
+            stored = _toscheme(grid, scheme, cells)
+            order = sortperm(stored)
+            stored = stored[order]
+            enc isa DenseEncoding && (coord = stored)
+            manifest = _storedmanifest(stored, plan.chunklength)
+        elseif mapped
             coord = _toscheme(grid, scheme, coord)
             manifest = ChunkManifest(_toscheme(grid, scheme, manifest.firstids),
                 _toscheme(grid, scheme, manifest.lastids), manifest.lengths,
                 manifest.offsets, manifest.chunklength)
         end
-        arrays = _arrayplan(enc, coord, layers, celldim, plan, manifest, desc)
+        arrays = _arrayplan(enc, coord, layers, celldim, plan, manifest, desc, order)
         snapshot = StoreSnapshot(identifier=identifier, attrs=_groupattrs(src),
             arrays=[a.entry for a in arrays])
         for c in conventions
@@ -364,18 +380,36 @@ function _scheme(grid, requested)
     throw(DGGSFormatError(check=:unsupported_indexing_scheme, declared=requested,
         observed=ref.idscheme,
         detail="this grid writes `$(ref.idscheme)` ids" *
-               (ref.name == "healpix" ? " or `zuniq` ids at its level" : "") *
+               (ref.name == "healpix" ? ", `zuniq` ids at its level or `ring` ids" : "") *
                "; `$requested` has no write path."))
 end
 
-# Ids in a mapped scheme go in a dense coordinate: zarr-conventions/dggs pairs
-# ranges with nested ids only, and an implicit axis has no ids at all.
-function _mapped_encoding(spec, scheme)
+# zarr-conventions/dggs pairs ranges with nested ids only, so a mapped scheme is
+# written dense. A reordering one (ring) may also be implicit — the whole level,
+# index = ring id, healpy's own layout — and `:auto` takes that when it can.
+function _mapped_encoding(spec, scheme, grid, cells, reorders)
+    if reorders && spec in (:auto, :implicit)
+        spec === :auto && return write_eligible(ImplicitEncoding(), grid, cells) ?
+                                 :implicit : :dense
+        return :implicit
+    end
     spec in (:auto, :dense) && return :dense
     spec isa DenseEncoding && return spec
     throw(ArgumentError(
-        "`indexing_scheme = $(repr(scheme))` writes one id per cell, which is " *
-        "`encoding = :dense`; $(repr(spec)) contradicts it."))
+        "`indexing_scheme = $(repr(scheme))` writes one id per cell" *
+        (reorders ? ", or none for a whole level" : "") *
+        ", which is `encoding = :dense`" * (reorders ? " or `:implicit`" : "") *
+        "; $(repr(spec)) contradicts it."))
+end
+
+# The sidecar of a reordered store describes the chunks as stored: first and
+# last stored id of each, ascending because the stored order is.
+function _storedmanifest(stored::AbstractVector, cl::Int)
+    n = length(stored)
+    starts = collect(1:cl:n)
+    stops = [min(s + cl - 1, n) for s in starts]
+    return ChunkManifest(stored[starts], stored[stops], stops .- starts .+ 1,
+        starts .- 1, cl)
 end
 
 _toscheme(grid, scheme, ids::AbstractVector) =
@@ -638,13 +672,13 @@ end
 # something `encoding = :dense` asks for and `:auto` does not.
 const RESERVED_ARRAYS = (CELL_IDS_ARRAY, CELL_RANGES_ARRAY, MANIFEST_ARRAY)
 
-function _arrayplan(enc, coord, layers, celldim, plan, manifest, desc)
+function _arrayplan(enc, coord, layers, celldim, plan, manifest, desc, order=nothing)
     _checklayernames(layers)
     out = ArrayWrite[]
     _coordinate!(out, enc, coord, plan)
     seen = Set{String}()
     for (name, A) in layers
-        push!(out, _layerwrite(name, A, celldim, plan))
+        push!(out, _layerwrite(name, A, celldim, plan, order))
         for d in DD.otherdims(A, celldim)
             key = string(DD.name(d))
             key in seen && continue
@@ -723,16 +757,21 @@ end
 # what makes a chunk of cells contiguous. Zarr.jl reverses shape and chunks
 # between the JSON and Julia, so cells go first here — as a permutation applied
 # to each block rather than to the cube, which would materialize it.
-function _layerwrite(name, A, celldim, plan)
+function _layerwrite(name, A, celldim, plan, order=nothing)
     ds = DD.dims(A)
     cd = findfirst(d -> DD.name(d) === DD.name(celldim), ds)
     perm = (cd, filter(!=(cd), ntuple(identity, length(ds)))...)
     juliadims = [_dimname(ds[i], celldim) for i in perm]
     shape = map(i -> size(A, i), perm)
+    # A reordered store takes the cells in `order`: a view, so a lazy source is
+    # still read a chunk at a time, now gathered from across the axis.
+    data = DD.data(A)
+    order === nothing ||
+        (data = view(data, ntuple(i -> i == cd ? order : Colon(), ndims(data))...))
     return ArrayWrite(
         ArrayEntry(name=String(name), attrs=_layerattrs(A, reverse(juliadims)),
             shape=reverse(shape), eltype=eltype(A), dims=reverse(juliadims)),
-        CellStream(DD.data(A), cd, cd == 1 ? nothing : perm),
+        CellStream(data, cd, cd == 1 ? nothing : perm),
         (plan.chunklength, Base.tail(shape)...))
 end
 

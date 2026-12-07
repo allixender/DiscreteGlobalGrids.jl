@@ -61,7 +61,8 @@ check(e) = e isa DGGSFormatError ? e.check : e
     @testset "which grids map which schemes" begin
         @test hasidscheme(levelgrid(HPX, 3), :zuniq)
         @test hasidscheme(levelgrid(AuthalicSystem(HPX), 3), :zuniq)
-        @test !hasidscheme(levelgrid(HPX, 3), :ring)
+        @test hasidscheme(levelgrid(HPX, 3), :ring)       # see ring.jl
+        @test !hasidscheme(levelgrid(HPX, 3), :nuniq)
         @test !hasidscheme(levelgrid(HPX, 3), :nested)
         @test !hasidscheme(levelgrid(IGeo7System(), 3), :zuniq)
         g = levelgrid(IGeo7System(), 3)
@@ -184,7 +185,7 @@ check(e) = e isa DGGSFormatError ? e.check : e
                 @test thrown(() -> DGG.dggwrite(out(), st; indexing_scheme=:zuniq,
                     encoding)) isa ArgumentError
             end
-            for scheme in (:ring, :nuniq)
+            for scheme in (:nuniq, :xyz)
                 @test check(thrown(() -> DGG.dggwrite(out(), st;
                     indexing_scheme=scheme))) === :unsupported_indexing_scheme
             end

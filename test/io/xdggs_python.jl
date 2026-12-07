@@ -111,6 +111,30 @@ else
         end
     end
 
+    @testset "xdggs opens a ring store with the data in ring order" begin
+        sys = HEALPixSystem()
+        grid = levelgrid(sys, 4)
+        cells = [cellindex(grid, i) for i in 6:3:2001]
+        v = DD.DimArray(Float32.(1:length(cells)),
+            (Cells(CellLookup(CellVector(sys, 4, cells))),); name=:v)
+        path = DGG.dggwrite(joinpath(mktempdir(), "ring.zarr"), v;
+            target=:xdggs, indexing_scheme=:ring)
+
+        facts = decode_with_xdggs(path)
+        @test facts["indexing_scheme"] == "ring"
+        @test facts["level"] == "4"
+        @test facts["ncells"] == string(length(cells))
+        ring(c) = DGG.Encodings.toscheme(grid, :ring, rawid(c))
+        bynring = sort(cells; by=ring)
+        @test facts["first_id"] == string(ring(first(bynring)))
+        @test facts["last_id"] == string(ring(last(bynring)))
+        for (which, c) in (("first", first(bynring)), ("last", last(bynring)))
+            lon, lat = lonlat(Tuple(cell_centroid(grid, c)))
+            @test mod(parse(Float64, facts["$(which)_lon"]) - lon + 180, 360) - 180 ≈ 0 atol = 1e-9
+            @test parse(Float64, facts["$(which)_lat"]) ≈ lat atol = 1e-9
+        end
+    end
+
     # The IGEO7 reader is the xdggs-dggrid4py plugin, which runs DGGRID and is
     # not in the conda environment above. This arm therefore runs only under an
     # interpreter named by `DGG_XDGGS_PYTHON` that can import it, with

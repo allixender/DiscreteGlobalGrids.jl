@@ -14,10 +14,10 @@ import DimensionalData as DD
 using DimensionalData: Lookups
 
 using DiscreteGlobalGrids: StoreDescription, DGGSFormatError, Cells,
-    ChunkManifest, ChunkedCellLookup, with_store_context, arrays_on, getarray
+    ChunkManifest, ChunkedCellLookup, with_store_context, arrays_on, getarray, ncells
 using DiscreteGlobalGrids.Encodings: CellEncoding, DenseEncoding, RangesEncoding,
     ImplicitEncoding, cellaxis, encodingname, idtype, hasidscheme, fromscheme,
-    SchemeIds, zuniq_level
+    toscheme, SchemeIds, zuniq_level, preservesorder
 
 """
     LAZY_SAMPLES
@@ -211,7 +211,15 @@ function assemble(group, snap, desc, names, vars, lazy, validate, samples)
     grid = describedgrid(desc)
     dim = desc.spatial_dimension
     n = axislength(snap, dim)
-    axis = storedaxis(desc.encoding, grid, group, snap, desc, n, validate, samples)
+    # A scheme that reorders the cells (HEALPix ring) still reads as the grid's
+    # ascending axis; what changes is where each cell's data sit in the store,
+    # which `positions` says and every layer is viewed through.
+    scheme = mappedscheme(desc)
+    axis, positions = if scheme !== nothing && !preservesorder(grid, scheme)
+        reorderedaxis(desc.encoding, grid, group, snap, desc, n, scheme)
+    else
+        storedaxis(desc.encoding, grid, group, snap, desc, n, validate, samples), nothing
+    end
     lookup = ChunkedCellLookup(axis)
 
     available = desc.variables === nothing ?
@@ -221,7 +229,7 @@ function assemble(group, snap, desc, names, vars, lazy, validate, samples)
     otherdims = Dict{String,Any}()
     layers = map(selected) do name
         entry = getarray(snap, name)
-        z = group[name]
+        z = storedview(group[name], entry, dim, positions)
         dims = layerdims(entry, dim, lookup, group, snap, otherdims)
         DD.DimArray(lazy ? z : Array(z), dims;
             name=Symbol(name), metadata=deepcopy(entry.attrs))
@@ -396,6 +404,55 @@ function unmapped(enc, desc)
         detail="ids in `$scheme` are read from a dense coordinate only; the " *
                "$(encodingname(enc)) layout is defined on the grid's own " *
                "`$(DiscreteGlobalGrids.gridreference(desc.gridname).idscheme)` ids."))
+end
+
+"""
+    reorderedaxis(encoding, grid, group, snapshot, desc, n, scheme)
+        -> (ChunkedCellVector, positions)
+
+The axis of a store whose scheme does not keep the grid's order (HEALPix
+`ring`), and `positions[k]`, the store index of the axis's `k`-th cell.
+
+An implicit store is the whole level with the index as the stored id, healpy's
+layout: the axis is the level and the positions are arithmetic. A dense store's
+ids are read once, mapped, and sorted; the sort permutation is the positions. A
+ranges store is refused: zarr-conventions/dggs pairs ranges with nested ids.
+"""
+function reorderedaxis(enc::ImplicitEncoding, grid, group, snap, desc, n, scheme)
+    # The first n ring pixels are no first n cells of the grid's order, so an
+    # implicit ring axis is the whole level or nothing.
+    n == ncells(grid) || throw(DGGSFormatError(check=:invalid_axis_length,
+        declared=Int(n), observed=ncells(grid),
+        detail="an implicit $scheme axis is the whole level, $(ncells(grid)) " *
+               "cells at level $(DiscreteGlobalGrids.level(grid)); this one has $n."))
+    axis = cellaxis(enc, grid, n)
+    return axis, Int[toscheme(grid, scheme, p) + 1 for p in 0:n-1]
+end
+
+function reorderedaxis(enc::DenseEncoding, grid, group, snap, desc, n, scheme)
+    stored = coordinatearray(group, snap, desc, 1)
+    ids = idtype(grid)[fromscheme(grid, scheme, x) for x in Array(stored)]
+    order = sortperm(ids)
+    cells = ids[order]
+    for k in 2:length(cells)
+        cells[k] == cells[k-1] && throw(DGGSFormatError(check=:duplicate_cell_id,
+            declared=desc.coordinate, observed=stored[order[k]],
+            detail="the $scheme id $(stored[order[k]]) appears twice in the cell " *
+                   "coordinate; a cell axis names each cell once."))
+    end
+    return cellaxis(enc, grid, cells; chunklength=chunklength(stored),
+        declared_length=n), order
+end
+
+reorderedaxis(enc::CellEncoding, grid, group, snap, desc, n, scheme) =
+    (unmapped(enc, desc); nothing)
+
+# A layer as the axis reads it: unchanged, or viewed through the positions along
+# its cell dimension, which stays lazy over a Zarr array.
+storedview(z, entry, dim, ::Nothing) = z
+function storedview(z, entry, dim, positions)
+    k = findfirst(==(dim), reverse(entry.dims))
+    return view(z, ntuple(i -> i == k ? positions : Colon(), ndims(z))...)
 end
 
 function storedaxis(enc::CellEncoding, grid, group, snap, desc, n, validate, samples)

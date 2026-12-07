@@ -35,6 +35,8 @@ using .ChunkedLookups
     include("healpix_ellipsoid.jl")
     # HEALPix zuniq ids at one level, mapped at the store boundary.
     include("zuniq.jl")
+    # HEALPix ring ids: the nested axis, with the data permuted at the boundary.
+    include("ring.jl")
     include("subzone_store.jl")
     # A stored axis as a region, and the traversal that follows its chunks.
     # Both round-trip through a real store, so both live behind the same skip.
