@@ -42,3 +42,4 @@ docs/src/tutorials/*.md
 
 # Riptide artifacts (cloud-synced)
 .humanlayer/tasks/
+.claude/
