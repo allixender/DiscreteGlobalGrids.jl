@@ -154,6 +154,29 @@ jobs:
         with:
           version: '1'
       - uses: julia-actions/cache@v3
+      # The tutorials download their rasters through RasterDataSources, and
+      # psl.noaa.gov answers runner IPs with 429 often enough that a page loses
+      # every example after its first cell (and Vitepress then fails on the
+      # video the regridding page never recorded). The data folder is kept in
+      # the Actions cache, saved even when the build fails, and CPC soil is
+      # fetched up front with backoff when the cache does not have it yet.
+      - name: Restore tutorial data
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/rasterdatasources
+          key: rasterdatasources-${{ github.run_id }}
+          restore-keys: rasterdatasources-
+      - name: Fetch CPC soil moisture
+        run: |
+          f="$RASTERDATASOURCES_PATH/CPCSoil/soilw.mon.1981-2010.ltm.v2.nc"
+          mkdir -p "$(dirname "$f")"
+          if [ -s "$f" ]; then echo "cached: $f"; exit 0; fi
+          curl -fL --retry 8 --retry-delay 45 --retry-all-errors -o "$f.part" \
+            https://psl.noaa.gov/thredds/fileServer/Datasets/cpcsoil/soilw.mon.1981-2010.ltm.v2.nc \
+            && mv "$f.part" "$f" \
+            || { rm -f "$f.part"; echo "::warning::CPC soil moisture could not be fetched; the tutorials will try themselves"; }
+        env:
+          RASTERDATASOURCES_PATH: ${{ runner.temp }}/rasterdatasources
       - name: Install documentation dependencies
         run: |
           xvfb-run -s '-screen 0 1024x768x24' julia --project=docs -e '
@@ -171,6 +194,13 @@ jobs:
           DOCUMENTER_KEY: ${{ secrets.DOCUMENTER_KEY }}
           DISPLAY: ':0'
           DATADEPS_ALWAYS_ACCEPT: 'true'
+          RASTERDATASOURCES_PATH: ${{ runner.temp }}/rasterdatasources
+      - name: Save tutorial data
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/rasterdatasources
+          key: rasterdatasources-${{ github.run_id }}
       - name: Memory and swap after the build
         if: always()
         run: |
