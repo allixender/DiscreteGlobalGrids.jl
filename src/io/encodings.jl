@@ -48,6 +48,7 @@ export idrank, idselect, idcount_between, idvalid, idcell, idtype, idlevel, idsl
 export structural_count_between, RANGES_COUNTS
 export idranges, write_eligible, validate_ranges, checkrangescount, cellaxis, storedid
 export hasidscheme, fromscheme, toscheme, SchemeIds, zuniq_level, preservesorder
+export slotpositions
 
 # ===========================================================================
 # The grid side: id arithmetic over one complete level
@@ -879,6 +880,38 @@ function checkrangescount(grid::AbstractGrid, starts::AbstractVector,
     end
     declared === nothing || checkcount(grid, total, declared)
     return nothing
+end
+
+"""
+    slotpositions(grid::AbstractGrid, starts, stops, cells) -> Vector{Int}
+
+The 1-based store index of each cell in a ranges layout counted on the
+structural line, where every interval keeps a slot for each well-formed digit
+string, including those under a pentagon's deleted digit (`ranges_count =
+"structural"` with phantom slots). `cells` are the cells inside the intervals,
+in order, as typed cells or raw ids.
+
+A cell's index is the slots of the intervals before its own plus its distance
+from its interval's start on the structural line ([`idslot`](@ref)). The
+indices ascend, and the store indices no cell takes are the phantom slots.
+"""
+function slotpositions(grid::AbstractGrid, starts::AbstractVector,
+    stops::AbstractVector, cells)
+    positions = Int[]
+    sizehint!(positions, length(cells))
+    rest = Iterators.Stateful(cells)
+    before = 0
+    for (a, b) in zip(starts, stops)
+        base = before - idslot(grid, a)
+        for _ in 1:idcount_between(grid, a, b)
+            c = popfirst!(rest)
+            push!(positions, base + idslot(grid, c isa Integer ? c : rawid(c)) + 1)
+        end
+        before += structural_count_between(grid, a, b)
+    end
+    isempty(rest) || throw(ArgumentError(
+        "more cells than the intervals hold: the cells and the ranges disagree"))
+    return positions
 end
 
 """

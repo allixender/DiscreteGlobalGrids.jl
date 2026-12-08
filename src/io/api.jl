@@ -68,7 +68,7 @@ dggread(args...; kwargs...) = _needs_zarr("dggread")
     dggwrite(dest, stack_or_array; encoding = :auto,
              conventions = DEFAULT_WRITE_CONVENTIONS, chunks = :auto,
              merge = :mono, chunk_target = 1_000_000, target = nothing,
-             indexing_scheme = nothing) -> dest
+             indexing_scheme = nothing, ranges_count = :auto) -> dest
 
 Write a `DimArray` or `DimStack` with a cell lookup to a Zarr v2 store.
 Requires `using Zarr`. `dest` is a local directory or writable `Zarr.ZGroup`;
@@ -80,8 +80,14 @@ stores each ID; `:ranges` stores intervals; `:implicit` requires a complete leve
 the rule of the published IGEO7 range stores. `merge=:step` joins
 integer-adjacent IDs only and writes many more rows. `merge=:rank` joins
 consecutive valid cells and requires a rank-aware reader. An IGEO7 ranges store
-declares how its intervals count: `ranges_count = "structural"` for `:mono` and
-`:step`, `"existence"` for `:rank`. [`dggread`](@ref) checks it.
+declares how its intervals count. With `ranges_count=:auto` that is
+`"structural"` for `:mono` and `:step`, whose rows never span a pentagon
+phantom slot, and `"existence"` for `:rank`, one value per cell.
+`merge=:rank, ranges_count=:structural` writes the classic Z7 monotonic layout:
+rows of consecutive cells, one value per structural slot, NaN at each phantom
+slot inside a row (float layers only); a whole level is then a single row.
+`ranges_count=:existence` with `:mono` declares the same rows by their cells.
+[`dggread`](@ref) reads all of them.
 `AuthalicSystem(HEALPixSystem(), t)` is written as `healpix` with the ellipsoid
 of `t` declared.
 

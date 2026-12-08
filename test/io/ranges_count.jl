@@ -190,6 +190,80 @@ end
             end
         end
 
+        @testset "the classic Z7 monotonic layout is written and read back" begin
+            g = levelgrid(SYS, 3)
+            N = DGG.ncells(g)
+            cells = [DGG.cellindex(g, k) for k in 1:N]
+            cv = CellVector(SYS, 3, cells)
+            slot(c) = Float32(idslot(g, rawid(c)))
+            noise = DD.DimArray(slot.(cells), (Cells(CellLookup(cv)),); name=:noise)
+            b = DD.DimArray([Float64(k + 1000t) for k in 1:N, t in 1:2],
+                (Cells(CellLookup(cv)), DD.Ti(1:2)); name=:b)
+            path = joinpath(mktempdir(), "classic.zarr")
+            DGG.dggwrite(path, DD.DimStack((noise=noise, b=b)); encoding=:ranges,
+                merge=:rank, ranges_count=:structural, chunks=500)
+            z = Zarr.zopen(path)
+            # one row, a slot per digit string, NaN at the 684 phantoms
+            @test size(z["cell_id_ranges"]) == (2, 1)
+            @test z.attrs["dggs"]["ranges_count"] == "structural"
+            raw = z["noise"][:]
+            @test length(raw) == 12 * 7^3 == 4116
+            @test count(isnan, raw) == 4116 - N
+            @test all(isnan(raw[m+1]) || raw[m+1] == m for m in 0:4115)
+            @test size(z["b"]) == (4116, 2)
+            # chunks over slots are no runs of cells, so no manifest
+            @test !haskey(z.arrays, "cell_chunk_manifest")
+            back = dggread(path)
+            @test collect(DD.lookup(back, Cells)) == cells
+            @test Array(back[:noise]) == slot.(cells)
+            @test Array(back[:b]) == Array(b)
+            # the same layout as the store the phantom-store helper builds
+            ref, _, _ = phantomstore(3; outer="structural")
+            @test isequal(raw, Zarr.zopen(ref)["noise"][:])
+            @test z["cell_id_ranges"][:, :] == Zarr.zopen(ref)["cell_id_ranges"][:, :]
+        end
+
+        @testset "ranges_count on write: defaults, combinations, refusals" begin
+            g = levelgrid(SYS, 3)
+            cells = [DGG.cellindex(g, k) for k in 1:DGG.ncells(g)]
+            A = DD.DimArray(Float32.(1:length(cells)),
+                (Cells(CellLookup(CellVector(SYS, 3, cells))),); name=:v)
+            out() = joinpath(mktempdir(), "w.zarr")
+            for (kw, count, len) in (((;), "structural", 3432),
+                ((merge=:rank,), "existence", 3432),
+                ((merge=:mono, ranges_count=:existence), "existence", 3432),
+                ((merge=:mono, ranges_count=:structural), "structural", 3432),
+                ((merge=:rank, ranges_count=:structural), "structural", 4116))
+                p = out()
+                DGG.dggwrite(p, A; encoding=:ranges, kw...)
+                z = Zarr.zopen(p)
+                @test z.attrs["dggs"]["ranges_count"] == count
+                @test length(z["v"]) == len
+                @test Array(dggread(p)[:v]) == Float32.(1:length(cells))
+            end
+            # an integer layer has no fill for a phantom slot
+            Ai = DD.DimArray(collect(1:length(cells)),
+                (Cells(CellLookup(CellVector(SYS, 3, cells))),); name=:i)
+            @test thrown(() -> DGG.dggwrite(out(), Ai; merge=:rank,
+                ranges_count=:structural)) isa ArgumentError
+            # ... which is fine where no row spans a phantom
+            regional = sort!(collect(descendants(SYS, Z7Cell("0812"), 3)))
+            Ar = DD.DimArray(collect(1:length(regional)),
+                (Cells(CellLookup(CellVector(SYS, 3, regional))),); name=:i)
+            p = out()
+            DGG.dggwrite(p, Ar; merge=:rank, ranges_count=:structural)
+            @test haskey(Zarr.zopen(p).arrays, "cell_chunk_manifest")
+            @test Array(dggread(p)[:i]) == 1:length(regional)
+            # only an igeo7 ranges coordinate has two counts
+            @test thrown(() -> DGG.dggwrite(out(), A; encoding=:dense,
+                ranges_count=:structural)) isa ArgumentError
+            @test thrown(() -> DGG.dggwrite(out(), A; ranges_count=:slots)) isa ArgumentError
+            hg = levelgrid(HEALPixSystem(), 2)
+            H = DD.DimArray(Float32.(1:10), (Cells(CellLookup(CellVector(HEALPixSystem(), 2,
+                [DGG.cellindex(hg, k) for k in 1:10]))),); name=:h)
+            @test thrown(() -> DGG.dggwrite(out(), H; ranges_count=:existence)) isa ArgumentError
+        end
+
         @testset "a phantom store that says otherwise is refused" begin
             # declared existence, length structural
             path, _, _ = phantomstore(2; outer="existence")

@@ -113,10 +113,35 @@ written by `dggwrite` and checked by `dggread`:
 | `dggs_vert0_lon` / `_lat` / `_azimuth`, `rotation_pattern` | 11.2 / 58.28252559 / 0.0, `alternating_cw_odd_ccw_even` | IGEO7 placement |
 | `ellipsoid` | WGS84 (`semi_major_axis`, `inverse_flattening`) | reference body |
 | `compression` | `"ranges"` or `"none"` | layout |
-| `ranges_count` | `"structural"` (`merge = :mono`/`:step`) or `"existence"` (`:rank`) | how `[start, stop]` rows count |
+| `ranges_count` | `"structural"` or `"existence"`, see below | how `[start, stop]` rows count |
 
 The xdggs coordinate attributes are written too (`grid_name`, `level`,
 `igeo7_dggs_vert0_lon`, `igeo7_wgs84_geodetic_conversion = true`).
+
+## Ranges: structural vs existence
+
+Z7 intervals count two ways: the cells that exist (`10·7^L+2` per level) or
+the structural slots on the monotonic line (`12·7^L`, one per digit string,
+including the slots under each pentagon's deleted digit, the phantoms). Rows
+that never span a phantom count the same both ways. The three layouts:
+
+| Write with | Rows | Data length | Declares |
+| --- | --- | --- | --- |
+| default (`merge = :mono`) | split at every phantom (37 for all of level 3) | cells | `structural` |
+| `merge = :rank` | runs of consecutive cells, bridging phantoms (1 for a whole level) | cells | `existence` |
+| `merge = :rank, ranges_count = :structural` | as `:rank` | slots, NaN at each phantom inside a row | `structural` |
+
+The third is the classic Z7 monotonic layout of the Python IGEO7 tools and the
+gridlook demo stores; for a whole level it is one row. It needs float layers,
+since a phantom slot holds NaN, and it writes no `cell_chunk_manifest`, because
+its chunks are runs of slots, not cells. `ranges_count = :existence` with
+`:mono` declares the same rows by their cells.
+
+`dggread` reads all three. A structural store with phantoms reads as its cells,
+with each layer viewed lazily past the phantom slots. `ranges_count` is read
+from the `dggs` object or the group's top level (where the Python tools put it),
+and the two must agree. A store that declares `"existence"` but is as long as
+the structural count, or whose length is neither count, is refused.
 
 ## Reading a store
 
@@ -136,18 +161,9 @@ DD.metadata(st)["parameter_notes"]          # non-empty = the store's placement/
 
 ## Limits and errors to expect
 
-- **Ranges across a pentagon's deleted branch.** Z7 intervals count two ways:
-  the cells that exist (`10·7^L+2` per level) or the structural slots
-  (`12·7^L`, one per digit string, including the slots under each pentagon's
-  deleted digit). A store whose arrays are as long as the structural count, with
-  phantom slots inside its rows, holds a fill value at each phantom. The gridlook
-  demo stores are like this: a whole level as one row, `ranges_count =
-  "structural"` at the group's top level. `dggread` reads such a store as its
-  cells, with the layers viewed lazily past the phantom slots. It is refused only
-  when it declares `ranges_count = "existence"`, or when its length is neither
-  count. Stores written here (`merge = :mono`) never contain such rows, so for
-  them the two counts agree. gridlook ignores `ranges_count` and always counts
-  structurally, so do not hand it stores written with `merge = :rank`.
+- A reader that ignores `ranges_count` and always counts structurally (gridlook
+  does) misreads an existence store whose rows span phantoms (`merge = :rank`
+  alone). Write the structural layout for such readers.
 - One refinement level per store. Mixed-level axes are not read or written.
 - `AuthalicSystem(ISEA7HSystem())` cannot be written (`:unknown_grid_name`):
   no store name means that frame.

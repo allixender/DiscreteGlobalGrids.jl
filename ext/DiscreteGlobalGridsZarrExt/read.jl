@@ -18,7 +18,7 @@ using DiscreteGlobalGrids: StoreDescription, DGGSFormatError, Cells,
 using DiscreteGlobalGrids.Encodings: CellEncoding, DenseEncoding, RangesEncoding,
     ImplicitEncoding, cellaxis, encodingname, idtype, hasidscheme, fromscheme,
     toscheme, SchemeIds, zuniq_level, preservesorder, idcount_between,
-    structural_count_between, idslot
+    structural_count_between, idslot, slotpositions
 
 """
     LAZY_SAMPLES
@@ -475,7 +475,7 @@ function rangesaxis(enc::RangesEncoding, grid, group, snap, desc, n)
     layout === nothing && return cellaxis(enc, grid, R; declared_length=n,
         ranges_count=desc.ranges_count), nothing
     axis = cellaxis(enc, grid, R; declared_length=layout.cells, ranges_count=:existence)
-    return axis, slotpositions(grid, axis, layout.starts, layout.stops)
+    return axis, slotpositions(grid, layout.starts, layout.stops, axis)
 end
 
 # The two counts of the intervals, when the store's length is the structural one
@@ -493,24 +493,6 @@ function phantomlayout(grid, R, n, ranges_count)
         init=0)
     (slots != cells && n == slots) || return nothing
     return (; cells, slots, starts, stops)
-end
-
-# The store index of each cell: the slots of the intervals before its own, plus
-# its distance from its interval's start on the structural line (`idslot`).
-function slotpositions(grid, axis, starts, stops)
-    positions = Vector{Int}(undef, length(axis))
-    cells = Iterators.Stateful(axis)
-    k = 0
-    before = 0
-    for (a, b) in zip(starts, stops)
-        base = before - idslot(grid, a)
-        for _ in 1:idcount_between(grid, a, b)
-            k += 1
-            positions[k] = base + idslot(grid, DiscreteGlobalGrids.rawid(popfirst!(cells))) + 1
-        end
-        before += structural_count_between(grid, a, b)
-    end
-    return positions
 end
 
 # A layer as the axis reads it: unchanged, or viewed through the positions along

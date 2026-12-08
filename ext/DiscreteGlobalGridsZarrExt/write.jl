@@ -30,7 +30,8 @@ using DiscreteGlobalGrids: AbstractCellIndex, ArrayEntry,
     ancestor, cellaxis, chunkmanifest, encodingname, has_sorted_subtrees,
     idcell, idranges, idtype, level, levelgrid, rawid, system, write_eligible,
     ChunkManifest
-using DiscreteGlobalGrids.Encodings: hasidscheme, toscheme, preservesorder
+using DiscreteGlobalGrids.Encodings: hasidscheme, toscheme, preservesorder, RANGES_COUNTS,
+    structural_count_between, slotpositions
 import DimensionalData as DD
 import Zarr
 
@@ -77,7 +78,7 @@ const Cube = Union{DD.AbstractDimArray,DD.AbstractDimStack}
     dggwrite(dest, stack_or_array; encoding = :auto,
              conventions = DEFAULT_WRITE_CONVENTIONS, chunks = :auto,
              merge = :mono, chunk_target = DEFAULT_CHUNK_TARGET,
-             target = nothing, indexing_scheme = nothing) -> dest
+             target = nothing, indexing_scheme = nothing, ranges_count = :auto) -> dest
 
 Zarr v2 implementation of `dggwrite`, including consolidated metadata.
 The generic function describes encodings, chunks, and metadata handling.
@@ -167,8 +168,11 @@ end
 function _write(identifier, opengroup, src; encoding=:auto,
     conventions=DEFAULT_WRITE_CONVENTIONS, chunks=:auto, merge::Symbol=:mono,
     chunk_target::Integer=DEFAULT_CHUNK_TARGET, target::Union{Nothing,Symbol}=nothing,
-    indexing_scheme::Union{Nothing,Symbol}=nothing)
+    indexing_scheme::Union{Nothing,Symbol}=nothing, ranges_count::Symbol=:auto)
 
+    ranges_count in (:auto, RANGES_COUNTS...) || throw(ArgumentError(
+        "`ranges_count` is `:auto`, `:existence` or `:structural`, not " *
+        "$(repr(ranges_count))"))
     # Both keywords are checked whatever the encoding: `merge` only reaches the
     # ranges coordinate and `chunk_target` only the automatic plan, but a
     # misspelling is a misspelling and silently doing something else is how a
@@ -201,11 +205,7 @@ function _write(identifier, opengroup, src; encoding=:auto,
         enc = _encoding(encoding, grid, cells)
         layers = _layers(src, celldim)
         celltarget = _celltarget(Int(chunk_target), layers, celldim)
-        # Subtree-aligned chunks are a property of the grid's order; in ring
-        # order they mean nothing, so the plan is a plain length.
-        plan = reorders && chunks === :auto ?
-               WriteChunkPlan(clamp(celltarget, 1, length(cells)), nothing, false) :
-               _chunkplan(chunks, grid, cells, celltarget)
+        counted = _counted(ranges_count, enc, _gridname(system(grid))[1], merge)
 
         # The coordinate is computed once and used twice: it is the array that
         # goes on disk, and it is what the axis is rebuilt from. `cellaxis` is
@@ -213,13 +213,30 @@ function _write(identifier, opengroup, src; encoding=:auto,
         # reader will derive are all checked by the reader's own code before a
         # byte is committed.
         coord = _coordinate(enc, grid, cells, merge)
+        # Counted on the structural line, rows that span pentagon phantoms keep
+        # a slot for each, with the layers' fill value there: the classic Z7
+        # monotonic layout. `slots` is that layout, or `nothing` when no row
+        # spans a phantom and the two counts are one.
+        slots = counted === :structural ? _slotlayout(grid, coord, cells) : nothing
+        slots === nothing || _checkslotlayers(layers)
+
+        # Subtree-aligned chunks are a property of the grid's order of cells; in
+        # ring order or over structural slots they mean nothing, so the plan is
+        # a plain length.
+        n_stored = slots === nothing ? length(cells) : slots.n
+        plan = (reorders || slots !== nothing) && chunks === :auto ?
+               WriteChunkPlan(clamp(celltarget, 1, n_stored), nothing, false) :
+               slots !== nothing ? _chunkplan(chunks, grid, 1:n_stored, celltarget) :
+               _chunkplan(chunks, grid, cells, celltarget)
         axis = _axis(enc, grid, coord, plan, length(cells))
-        manifest = chunkmanifest(axis, plan.chunklength)
+        # A chunk manifest describes the stored chunks in cells, and a chunk of
+        # structural slots may hold phantoms only: that layout has none.
+        manifest = slots === nothing ? chunkmanifest(axis, plan.chunklength) : nothing
 
         # The description first: the manifest marker records the level and the
         # grid name the axis was validated at, and those are the description's
         # to say, not the plan's.
-        desc = _description(system(grid), level(grid), enc, layers, merge, scheme)
+        desc = _description(system(grid), level(grid), enc, layers, counted, scheme)
         target === :xdggs && DGG.require_xdggs_readable(desc)
         # Everything above ran on the grid's own ids; the store's scheme is
         # applied last, to exactly what goes on disk.
@@ -238,7 +255,7 @@ function _write(identifier, opengroup, src; encoding=:auto,
                 _toscheme(grid, scheme, manifest.lastids), manifest.lengths,
                 manifest.offsets, manifest.chunklength)
         end
-        arrays = _arrayplan(enc, coord, layers, celldim, plan, manifest, desc, order)
+        arrays = _arrayplan(enc, coord, layers, celldim, plan, manifest, desc, order, slots)
         snapshot = StoreSnapshot(identifier=identifier, attrs=_groupattrs(src),
             arrays=[a.entry for a in arrays])
         for c in conventions
@@ -629,11 +646,21 @@ end
 # `dggread` as readily as an `Array`. `celldim` is the index of the cell
 # dimension in it and `perm` the permutation that puts cells first, `nothing`
 # where they already are. Nothing bigger than one chunk is ever taken from it.
+#
+# `positions`, when set, is the store index of each cell in a layout with more
+# stored slots than cells (the structural Z7 slots, phantoms included): a block
+# of slots is then filled with NaN and the cells inside it scattered in. `n` is
+# the stored length along the cell axis.
 struct CellStream{A,P}
     data::A
     celldim::Int
     perm::P
+    positions::Union{Nothing,Vector{Int}}
+    n::Int
 end
+
+CellStream(data, celldim::Int, perm) =
+    CellStream(data, celldim, perm, nothing, size(data, celldim))
 
 # A floating point LAYER declares NaN as its fill value, which is what the
 # Python writers declare and what a reader takes for "no data here". The
@@ -652,7 +679,7 @@ _fill!(z, values::AbstractArray, chunklength::Int) =
 # pieces and the whole axis is never in memory at once. The premise is tens of
 # millions of cells: materializing a layer to write it costs the axis twice.
 function _fill!(z, s::CellStream, chunklength::Int)
-    n = size(s.data, s.celldim)
+    n = s.n
     rest = ntuple(_ -> Colon(), ndims(s.data) - 1)
     for lo in 1:chunklength:n
         r = lo:min(lo + chunklength - 1, n)
@@ -661,9 +688,25 @@ function _fill!(z, s::CellStream, chunklength::Int)
     return z
 end
 
-function _block(s::CellStream, r)
+_block(s::CellStream, r) = s.positions === nothing ? _cellblock(s, r) : _slotblock(s, r)
+
+function _cellblock(s::CellStream, r)
     block = s.data[ntuple(i -> i == s.celldim ? r : Colon(), ndims(s.data))...]
     return s.perm === nothing ? block : permutedims(block, s.perm)
+end
+
+# Slots `r`: NaN, with the cells whose store index falls in `r` — a contiguous
+# run of cells, since the indices ascend — read in one piece and scattered in.
+function _slotblock(s::CellStream, r)
+    p = s.positions
+    lo, hi = searchsortedfirst(p, first(r)), searchsortedlast(p, last(r))
+    trailing = s.perm === nothing ? Base.tail(size(s.data)) :
+               Base.tail(map(i -> size(s.data, i), s.perm))
+    block = fill(convert(eltype(s.data), NaN), length(r), trailing...)
+    lo <= hi || return block
+    cells = _cellblock(s, lo:hi)
+    block[p[lo:hi] .- (first(r) - 1), ntuple(_ -> Colon(), length(trailing))...] = cells
+    return block
 end
 
 # The names this writer owns, whatever the encoding chosen: the dense
@@ -672,13 +715,14 @@ end
 # something `encoding = :dense` asks for and `:auto` does not.
 const RESERVED_ARRAYS = (CELL_IDS_ARRAY, CELL_RANGES_ARRAY, MANIFEST_ARRAY)
 
-function _arrayplan(enc, coord, layers, celldim, plan, manifest, desc, order=nothing)
+function _arrayplan(enc, coord, layers, celldim, plan, manifest, desc, order=nothing,
+    slots=nothing)
     _checklayernames(layers)
     out = ArrayWrite[]
     _coordinate!(out, enc, coord, plan)
     seen = Set{String}()
     for (name, A) in layers
-        push!(out, _layerwrite(name, A, celldim, plan, order))
+        push!(out, _layerwrite(name, A, celldim, plan, order, slots))
         for d in DD.otherdims(A, celldim)
             key = string(DD.name(d))
             key in seen && continue
@@ -693,7 +737,9 @@ function _arrayplan(enc, coord, layers, celldim, plan, manifest, desc, order=not
     # the level and grid the axis was validated at, which is what a later
     # encoding, an aggregation reading chunk boundaries, or a reader of a
     # partially rewritten store would otherwise have to recompute or assume.
-    push!(out, _manifestwrite(manifest, plan, desc))
+    # The one exception is a layout over structural slots, whose chunks are no
+    # runs of cells (`manifest === nothing`).
+    manifest === nothing || push!(out, _manifestwrite(manifest, plan, desc))
     sort!(out; by=a -> a.entry.name)
     _checkunique(out)
     return out
@@ -757,7 +803,7 @@ end
 # what makes a chunk of cells contiguous. Zarr.jl reverses shape and chunks
 # between the JSON and Julia, so cells go first here — as a permutation applied
 # to each block rather than to the cube, which would materialize it.
-function _layerwrite(name, A, celldim, plan, order=nothing)
+function _layerwrite(name, A, celldim, plan, order=nothing, slots=nothing)
     ds = DD.dims(A)
     cd = findfirst(d -> DD.name(d) === DD.name(celldim), ds)
     perm = (cd, filter(!=(cd), ntuple(identity, length(ds)))...)
@@ -768,11 +814,14 @@ function _layerwrite(name, A, celldim, plan, order=nothing)
     data = DD.data(A)
     order === nothing ||
         (data = view(data, ntuple(i -> i == cd ? order : Colon(), ndims(data))...))
+    # Over structural slots the stored axis is the slots, not the cells.
+    slots === nothing || (shape = (slots.n, Base.tail(shape)...))
+    stream = slots === nothing ? CellStream(data, cd, cd == 1 ? nothing : perm) :
+             CellStream(data, cd, cd == 1 ? nothing : perm, slots.positions, slots.n)
     return ArrayWrite(
         ArrayEntry(name=String(name), attrs=_layerattrs(A, reverse(juliadims)),
             shape=reverse(shape), eltype=eltype(A), dims=reverse(juliadims)),
-        CellStream(data, cd, cd == 1 ? nothing : perm),
-        (plan.chunklength, Base.tail(shape)...))
+        stream, (plan.chunklength, Base.tail(shape)...))
 end
 
 # The producer's attributes ride through to disk, with the ones this writer
@@ -863,7 +912,7 @@ end
 
 # The grid parameters are the system's, not the cube's: a name fixes them, and
 # stamping them is what tells a store written here from one that predates it.
-function _description(sys, lev, enc, layers, merge::Symbol=:mono, scheme=nothing)
+function _description(sys, lev, enc, layers, counted=nothing, scheme=nothing)
     name, ref = _gridname(sys)
     # The description names the registered system, and the parameters are the
     # written system's own: an `AuthalicSystem(HEALPixSystem(), t)` is a
@@ -871,18 +920,47 @@ function _description(sys, lev, enc, layers, merge::Symbol=:mono, scheme=nothing
     return DGG.withparameters(StoreDescription(gridname=name, system=ref.system,
         idscheme=scheme === nothing ? ref.idscheme : scheme, level=lev, encoding=enc,
         coordinate=_coordinatename(enc), spatial_dimension=SPATIAL_DIMENSION,
-        variables=String[n for (n, _) in layers],
-        ranges_count=_ranges_count(name, enc, merge)), sys)
+        variables=String[n for (n, _) in layers], ranges_count=counted), sys)
 end
 
-# How the stored intervals count, for a reader that needs to know. Z7 runs on
-# the structural line (`:mono`) or of integer-adjacent ids (`:step`) never span
-# a pentagon's deleted branch, so both counts agree and the store declares the
-# structural line the published IGEO7 stores use. Runs of consecutive cells
-# (`:rank`) can span one and count existing cells only.
-_ranges_count(name, enc, merge) = nothing
-_ranges_count(name, ::RangesEncoding, merge) =
-    name == "igeo7" ? (merge === :rank ? :existence : :structural) : nothing
+# How the stored intervals count, for a reader that needs to know. With
+# `ranges_count = :auto`: Z7 runs on the structural line (`:mono`) or of
+# integer-adjacent ids (`:step`) never span a pentagon's deleted branch, so both
+# counts agree and the store declares the structural line the published IGEO7
+# stores use; runs of consecutive cells (`:rank`) can span one, and count
+# existing cells only. `:structural` with `:rank` runs is the classic Z7
+# monotonic layout, with a slot for each phantom. Only a Z7 grid has two counts.
+function _counted(ranges_count, enc, name, merge)
+    if !(enc isa RangesEncoding) || name != "igeo7"
+        ranges_count === :auto && return nothing
+        throw(ArgumentError(
+            "`ranges_count` says how the intervals of an igeo7 ranges coordinate " *
+            "count; this store is $(name) with the $(encodingname(enc)) encoding."))
+    end
+    ranges_count === :auto && return merge === :rank ? :existence : :structural
+    return ranges_count
+end
+
+# The classic Z7 monotonic layout of `ranges`: the stored length (every
+# structural slot inside the rows) and each cell's store index, or `nothing`
+# when no row spans a phantom slot and there is nothing to lay out.
+function _slotlayout(grid, R::AbstractMatrix, cells)
+    starts, stops = view(R, :, 1), view(R, :, 2)
+    n = sum(i -> structural_count_between(grid, starts[i], stops[i]), axes(R, 1))
+    n == length(cells) && return nothing
+    return (; n, positions=slotpositions(grid, starts, stops, cells))
+end
+
+# A phantom slot holds the layer's fill value, and only a float layer declares
+# one (NaN); an integer layer would leave a zero there that reads as data.
+@noinline function _checkslotlayers(layers)
+    bad = [String(n) for (n, A) in layers if !(eltype(A) <: AbstractFloat)]
+    isempty(bad) && return nothing
+    throw(ArgumentError(
+        "`ranges_count = :structural` across pentagon phantoms keeps a NaN-filled " *
+        "slot for each phantom, and the layers " * join(bad, ", ") * " are not " *
+        "floating point. Convert them, or write with `ranges_count = :existence`."))
+end
 
 _coordinatename(::RangesEncoding) = CELL_RANGES_ARRAY
 _coordinatename(::DenseEncoding) = CELL_IDS_ARRAY
