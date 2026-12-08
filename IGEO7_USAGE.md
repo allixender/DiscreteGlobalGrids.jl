@@ -132,9 +132,10 @@ that never span a phantom count the same both ways. The three layouts:
 | `merge = :rank, ranges_count = :structural` | as `:rank` | slots, NaN at each phantom inside a row | `structural` |
 
 The third is the classic Z7 monotonic layout of the Python IGEO7 tools and the
-gridlook demo stores; for a whole level it is one row. It needs float layers,
-since a phantom slot holds NaN, and it writes no `cell_chunk_manifest`, because
-its chunks are runs of slots, not cells. `ranges_count = :existence` with
+gridlook demo stores; for a whole level it is one row. A phantom slot holds the
+layer's fill value (next section), so every layer needs one: float layers have
+NaN, integer layers need `fill_value`. It writes no `cell_chunk_manifest`,
+because its chunks are runs of slots, not cells. `ranges_count = :existence` with
 `:mono` declares the same rows by their cells.
 
 `dggread` reads all three. A structural store with phantoms reads as its cells,
@@ -142,6 +143,41 @@ with each layer viewed lazily past the phantom slots. `ranges_count` is read
 from the `dggs` object or the group's top level (where the Python tools put it),
 and the two must agree. A store that declares `"existence"` but is as long as
 the structural count, or whose length is neither count, is refused.
+
+## Class layers, masks and no-data
+
+The no-data value of a layer is the Zarr `fill_value` in its `.zarray`, the
+field xarray, zarr-python and GDAL read.
+
+| Layer | Element type | Fill |
+| --- | --- | --- |
+| continuous | `Float16/32/64` | NaN (default) |
+| classes (land use, soil type) | `UInt8`, `UInt16` for long legends | `fill_value`, e.g. 0 or 255 |
+| mask | `Bool`, or `UInt8` 0/1 when it needs a no-data state | none for `Bool`, 255 for `UInt8` |
+
+```julia
+lc = DD.DimArray(classes, (cells_dim,); name = :landcover,
+    metadata = Dict("flag_values" => UInt8.(1:12),
+                    "flag_meanings" => "forest grassland cropland ..."))
+DGG.dggwrite("lc.zarr", lc; fill_value = 0)               # or fill_value = (landcover = 0,)
+soil = DD.DimArray(Union{Missing,UInt8}[...], (cells_dim,); name = :soil)
+DGG.dggwrite("soil.zarr", soil; fill_value = 255)         # missing -> 255 on disk
+DGG.dggwrite("both.zarr", DD.DimStack((landcover = lc, soil = soil));
+    encoding = :ranges, merge = :rank, ranges_count = :structural,
+    fill_value = Dict("landcover" => 0, "soil" => 255))   # phantoms hold the fill too
+```
+
+- `fill_value` is one value for every layer or a `Dict`/`NamedTuple` by name;
+  without it a layer's `_FillValue` metadata is used, then NaN for floats.
+- `missing` is written as the fill. A layer holding `missing` without a fill,
+  a fill the type cannot hold (300 for `UInt8`) and NaN for an integer layer
+  are refused.
+- On read, a fill that is not NaN becomes `missing` (`Union{Missing,UInt8}`),
+  and the fill sits in the layer metadata as `_FillValue`, so a read stack
+  writes back with the same fills.
+- The legend goes in CF `flag_values` / `flag_meanings`, written as array
+  attributes; xarray shows them, and masks the fill (promoting to float).
+- Bit-packing masks is not worth it: the compressor closes most of the gap.
 
 ## Reading a store
 
@@ -161,6 +197,8 @@ DD.metadata(st)["parameter_notes"]          # non-empty = the store's placement/
 
 ## Limits and errors to expect
 
+- A cell whose value equals the fill reads as no data. Pick a fill no class
+  uses.
 - A reader that ignores `ranges_count` and always counts structurally (gridlook
   does) misreads an existence store whose rows span phantoms (`merge = :rank`
   alone). Write the structural layout for such readers.

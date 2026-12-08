@@ -37,6 +37,8 @@ using .ChunkedLookups
     include("zuniq.jl")
     # HEALPix ring ids: the nested axis, with the data permuted at the boundary.
     include("ring.jl")
+    # A layer's no-data value: the Zarr fill_value, missing on read.
+    include("fill_value.jl")
     include("subzone_store.jl")
     # A stored axis as a region, and the traversal that follows its chunks.
     # Both round-trip through a real store, so both live behind the same skip.

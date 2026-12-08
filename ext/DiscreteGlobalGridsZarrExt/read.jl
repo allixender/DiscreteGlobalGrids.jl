@@ -234,10 +234,12 @@ function assemble(group, snap, desc, names, vars, lazy, validate, samples)
     otherdims = Dict{String,Any}()
     layers = map(selected) do name
         entry = getarray(snap, name)
-        z = storedview(group[name], entry, dim, positions)
+        raw, fill = maskedlayer(group[name])
+        z = storedview(raw, entry, dim, positions)
         dims = layerdims(entry, dim, lookup, group, snap, otherdims)
-        DD.DimArray(lazy ? z : Array(z), dims;
-            name=Symbol(name), metadata=deepcopy(entry.attrs))
+        metadata = deepcopy(entry.attrs)
+        fill === nothing || (metadata["_FillValue"] = fill)
+        DD.DimArray(lazy ? z : Array(z), dims; name=Symbol(name), metadata=metadata)
     end
 
     notes = DiscreteGlobalGrids.warn_parameter_notes(
@@ -493,6 +495,18 @@ function phantomlayout(grid, R, n, ranges_count)
         init=0)
     (slots != cells && n == slots) || return nothing
     return (; cells, slots, starts, stops)
+end
+
+# A layer and its declared fill value. A fill that is not NaN reads as
+# `missing`, as xarray masks it: an integer class or mask layer has no other
+# way to say "no data here". A NaN fill already says it, and a float layer that
+# declares one reads unchanged. The fill goes into the layer's metadata as
+# `_FillValue`, where `dggwrite` finds it again.
+function maskedlayer(z)
+    fill = z.metadata.fill_value
+    (fill === nothing || fill isa AbstractFloat && isnan(fill)) && return z, fill
+    Missing <: eltype(z) && return z, fill
+    return Zarr.ZArray(z.storage, "r", z.path; fill_as_missing=true), fill
 end
 
 # A layer as the axis reads it: unchanged, or viewed through the positions along

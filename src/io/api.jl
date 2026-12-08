@@ -54,6 +54,12 @@ including the pentagon phantom slots inside its intervals (`ranges_count =
 "structural"`, declared in the `dggs` object or at the group's top level, or
 undeclared), reads as its cells with every layer viewed past those slots.
 
+A layer whose Zarr `fill_value` is not NaN reads with `missing` where it holds
+it, as xarray masks it: an integer class or mask layer reads as
+`Union{Missing,T}`. A float layer with a NaN fill reads unchanged. Either way
+the fill is kept in the layer's metadata as `_FillValue`, which
+[`dggwrite`](@ref) writes back.
+
 `validate=:strict` validates IDs when scanning an axis. A stored chunk manifest
 can avoid that scan; `:scan` forces it. `:lazy` samples IDs instead.
 A supplied [`StoreDescription`](@ref) bypasses metadata detection, not mechanical
@@ -68,7 +74,8 @@ dggread(args...; kwargs...) = _needs_zarr("dggread")
     dggwrite(dest, stack_or_array; encoding = :auto,
              conventions = DEFAULT_WRITE_CONVENTIONS, chunks = :auto,
              merge = :mono, chunk_target = 1_000_000, target = nothing,
-             indexing_scheme = nothing, ranges_count = :auto) -> dest
+             indexing_scheme = nothing, ranges_count = :auto,
+             fill_value = nothing) -> dest
 
 Write a `DimArray` or `DimStack` with a cell lookup to a Zarr v2 store.
 Requires `using Zarr`. `dest` is a local directory or writable `Zarr.ZGroup`;
@@ -85,7 +92,8 @@ declares how its intervals count. With `ranges_count=:auto` that is
 phantom slot, and `"existence"` for `:rank`, one value per cell.
 `merge=:rank, ranges_count=:structural` writes the classic Z7 monotonic layout:
 rows of consecutive cells, one value per structural slot, NaN at each phantom
-slot inside a row (float layers only); a whole level is then a single row.
+slot inside a row; a whole level is then a single row. Every layer then needs
+a fill value for those slots (see `fill_value`).
 `ranges_count=:existence` with `:mono` declares the same rows by their cells.
 [`dggread`](@ref) reads all of them.
 `AuthalicSystem(HEALPixSystem(), t)` is written as `healpix` with the ellipsoid
@@ -99,6 +107,17 @@ encodings contradict it. `indexing_scheme=:ring` writes 0-based ring ids and
 the layers in ring order: a whole level as an implicit store whose index is the
 ring id (healpy's map layout), anything less as a dense coordinate ascending in
 ring order. Ranges contradict it.
+
+`fill_value` is each layer's no-data value, written as the array's Zarr
+`fill_value`: one value for every layer, or a `Dict`/`NamedTuple` by layer
+name. Without it a layer's `_FillValue` metadata is used, and failing that a
+float layer gets NaN and any other layer none. It is converted to the layer's
+element type. `missing` in a layer is written as the fill, so a
+`Union{Missing,UInt8}` class layer needs one; a value no cell holds, such as 0
+or 255, is the usual choice. A `Bool` mask has no spare value: store a mask
+that needs a no-data state as `UInt8` 0/1 with fill 255. Categories are best
+described the CF way, with `flag_values` and `flag_meanings` in the layer's
+metadata, which is written as array attributes.
 
 `target=:xdggs` writes a store the Python package xdggs opens with
 `xdggs.decode`: the dense encoding, and a grid that xdggs or one of its plugins

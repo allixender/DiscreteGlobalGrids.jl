@@ -78,7 +78,8 @@ const Cube = Union{DD.AbstractDimArray,DD.AbstractDimStack}
     dggwrite(dest, stack_or_array; encoding = :auto,
              conventions = DEFAULT_WRITE_CONVENTIONS, chunks = :auto,
              merge = :mono, chunk_target = DEFAULT_CHUNK_TARGET,
-             target = nothing, indexing_scheme = nothing, ranges_count = :auto) -> dest
+             target = nothing, indexing_scheme = nothing, ranges_count = :auto,
+             fill_value = nothing) -> dest
 
 Zarr v2 implementation of `dggwrite`, including consolidated metadata.
 The generic function describes encodings, chunks, and metadata handling.
@@ -168,7 +169,8 @@ end
 function _write(identifier, opengroup, src; encoding=:auto,
     conventions=DEFAULT_WRITE_CONVENTIONS, chunks=:auto, merge::Symbol=:mono,
     chunk_target::Integer=DEFAULT_CHUNK_TARGET, target::Union{Nothing,Symbol}=nothing,
-    indexing_scheme::Union{Nothing,Symbol}=nothing, ranges_count::Symbol=:auto)
+    indexing_scheme::Union{Nothing,Symbol}=nothing, ranges_count::Symbol=:auto,
+    fill_value=nothing)
 
     ranges_count in (:auto, RANGES_COUNTS...) || throw(ArgumentError(
         "`ranges_count` is `:auto`, `:existence` or `:structural`, not " *
@@ -204,6 +206,7 @@ function _write(identifier, opengroup, src; encoding=:auto,
         mapped && (encoding = _mapped_encoding(encoding, scheme, grid, cells, reorders))
         enc = _encoding(encoding, grid, cells)
         layers = _layers(src, celldim)
+        fills = _layerfills(layers, fill_value)
         celltarget = _celltarget(Int(chunk_target), layers, celldim)
         counted = _counted(ranges_count, enc, _gridname(system(grid))[1], merge)
 
@@ -218,7 +221,7 @@ function _write(identifier, opengroup, src; encoding=:auto,
         # monotonic layout. `slots` is that layout, or `nothing` when no row
         # spans a phantom and the two counts are one.
         slots = counted === :structural ? _slotlayout(grid, coord, cells) : nothing
-        slots === nothing || _checkslotlayers(layers)
+        slots === nothing || _checkslotlayers(layers, fills)
 
         # Subtree-aligned chunks are a property of the grid's order of cells; in
         # ring order or over structural slots they mean nothing, so the plan is
@@ -255,7 +258,8 @@ function _write(identifier, opengroup, src; encoding=:auto,
                 _toscheme(grid, scheme, manifest.lastids), manifest.lengths,
                 manifest.offsets, manifest.chunklength)
         end
-        arrays = _arrayplan(enc, coord, layers, celldim, plan, manifest, desc, order, slots)
+        arrays = _arrayplan(enc, coord, layers, celldim, plan, manifest, desc, order,
+            slots, fills)
         snapshot = StoreSnapshot(identifier=identifier, attrs=_groupattrs(src),
             arrays=[a.entry for a in arrays])
         for c in conventions
@@ -649,26 +653,30 @@ end
 #
 # `positions`, when set, is the store index of each cell in a layout with more
 # stored slots than cells (the structural Z7 slots, phantoms included): a block
-# of slots is then filled with NaN and the cells inside it scattered in. `n` is
-# the stored length along the cell axis.
+# of slots is then filled with `fill` and the cells inside it scattered in. `n`
+# is the stored length along the cell axis. `fill` is the layer's declared fill
+# value, or `nothing`; a `missing` in the data is written as it.
 struct CellStream{A,P}
     data::A
     celldim::Int
     perm::P
     positions::Union{Nothing,Vector{Int}}
     n::Int
+    fill::Any
 end
 
-CellStream(data, celldim::Int, perm) =
-    CellStream(data, celldim, perm, nothing, size(data, celldim))
+CellStream(data, celldim::Int, perm, fill=nothing) =
+    CellStream(data, celldim, perm, nothing, size(data, celldim), fill)
 
-# A floating point LAYER declares NaN as its fill value, which is what the
-# Python writers declare and what a reader takes for "no data here". The
-# coordinate, the dimension values and the manifest declare none: under Zarr v2
-# xarray reads a fill value as a mask and would promote integer ids to floats.
+# A LAYER declares its fill value, the Zarr `fill_value` every reader takes for
+# "no data here": NaN for a float layer unless another was asked for, and for
+# any other layer whatever `fill_value` or its `_FillValue` metadata says, or
+# none. The coordinate, the dimension values and the manifest declare none:
+# under Zarr v2 xarray reads a fill value as a mask and would promote integer
+# ids to floats.
 _fillvalue(::ArrayWrite) = (;)
-_fillvalue(a::ArrayWrite{<:CellStream}) = a.entry.eltype <: AbstractFloat ?
-    (fill_value=convert(a.entry.eltype, NaN), fill_as_missing=false) : (;)
+_fillvalue(a::ArrayWrite{<:CellStream}) = a.source.fill === nothing ? (;) :
+    (fill_value=a.source.fill, fill_as_missing=false)
 
 # The coordinate, the dimension values and the manifest go over in one piece.
 _fill!(z, values::AbstractArray, chunklength::Int) =
@@ -692,17 +700,22 @@ _block(s::CellStream, r) = s.positions === nothing ? _cellblock(s, r) : _slotblo
 
 function _cellblock(s::CellStream, r)
     block = s.data[ntuple(i -> i == s.celldim ? r : Colon(), ndims(s.data))...]
-    return s.perm === nothing ? block : permutedims(block, s.perm)
+    block = s.perm === nothing ? block : permutedims(block, s.perm)
+    # `missing` goes to disk as the fill value; `_layerfills` has made sure a
+    # layer that can hold one has one.
+    Missing <: eltype(block) || return block
+    T = nonmissingtype(eltype(block))
+    return T[coalesce(x, s.fill) for x in block]
 end
 
-# Slots `r`: NaN, with the cells whose store index falls in `r` — a contiguous
+# Slots `r`: the fill value, with the cells whose store index falls in `r` — a contiguous
 # run of cells, since the indices ascend — read in one piece and scattered in.
 function _slotblock(s::CellStream, r)
     p = s.positions
     lo, hi = searchsortedfirst(p, first(r)), searchsortedlast(p, last(r))
     trailing = s.perm === nothing ? Base.tail(size(s.data)) :
                Base.tail(map(i -> size(s.data, i), s.perm))
-    block = fill(convert(eltype(s.data), NaN), length(r), trailing...)
+    block = fill(convert(nonmissingtype(eltype(s.data)), s.fill), length(r), trailing...)
     lo <= hi || return block
     cells = _cellblock(s, lo:hi)
     block[p[lo:hi] .- (first(r) - 1), ntuple(_ -> Colon(), length(trailing))...] = cells
@@ -716,13 +729,13 @@ end
 const RESERVED_ARRAYS = (CELL_IDS_ARRAY, CELL_RANGES_ARRAY, MANIFEST_ARRAY)
 
 function _arrayplan(enc, coord, layers, celldim, plan, manifest, desc, order=nothing,
-    slots=nothing)
+    slots=nothing, fills=_layerfills(layers, nothing))
     _checklayernames(layers)
     out = ArrayWrite[]
     _coordinate!(out, enc, coord, plan)
     seen = Set{String}()
     for (name, A) in layers
-        push!(out, _layerwrite(name, A, celldim, plan, order, slots))
+        push!(out, _layerwrite(name, A, celldim, plan, order, slots, fills[String(name)]))
         for d in DD.otherdims(A, celldim)
             key = string(DD.name(d))
             key in seen && continue
@@ -803,7 +816,8 @@ end
 # what makes a chunk of cells contiguous. Zarr.jl reverses shape and chunks
 # between the JSON and Julia, so cells go first here — as a permutation applied
 # to each block rather than to the cube, which would materialize it.
-function _layerwrite(name, A, celldim, plan, order=nothing, slots=nothing)
+function _layerwrite(name, A, celldim, plan, order=nothing, slots=nothing,
+    fill=_layerfill(String(name), eltype(A), _metafill(A)))
     ds = DD.dims(A)
     cd = findfirst(d -> DD.name(d) === DD.name(celldim), ds)
     perm = (cd, filter(!=(cd), ntuple(identity, length(ds)))...)
@@ -816,19 +830,23 @@ function _layerwrite(name, A, celldim, plan, order=nothing, slots=nothing)
         (data = view(data, ntuple(i -> i == cd ? order : Colon(), ndims(data))...))
     # Over structural slots the stored axis is the slots, not the cells.
     slots === nothing || (shape = (slots.n, Base.tail(shape)...))
-    stream = slots === nothing ? CellStream(data, cd, cd == 1 ? nothing : perm) :
-             CellStream(data, cd, cd == 1 ? nothing : perm, slots.positions, slots.n)
+    stream = slots === nothing ? CellStream(data, cd, cd == 1 ? nothing : perm, fill) :
+             CellStream(data, cd, cd == 1 ? nothing : perm, slots.positions, slots.n, fill)
     return ArrayWrite(
         ArrayEntry(name=String(name), attrs=_layerattrs(A, reverse(juliadims)),
-            shape=reverse(shape), eltype=eltype(A), dims=reverse(juliadims)),
+            shape=reverse(shape), eltype=nonmissingtype(eltype(A)),
+            dims=reverse(juliadims)),
         stream, (plan.chunklength, Base.tail(shape)...))
 end
 
 # The producer's attributes ride through to disk, with the ones this writer
 # generates stamped OVER them: a `_ARRAY_DIMENSIONS` carried in from another
-# layout would describe this array wrongly.
+# layout would describe this array wrongly. `_FillValue` is not one of them: it
+# has become the array's own `fill_value`, and xarray refuses an attribute that
+# says it a second time.
 function _layerattrs(A, dims)
     attrs = _attrs(DD.metadata(A))
+    delete!(attrs, FILLVALUE_ATTR)
     attrs[ARRAY_DIMENSIONS] = dims
     return attrs
 end
@@ -951,15 +969,68 @@ function _slotlayout(grid, R::AbstractMatrix, cells)
     return (; n, positions=slotpositions(grid, starts, stops, cells))
 end
 
-# A phantom slot holds the layer's fill value, and only a float layer declares
-# one (NaN); an integer layer would leave a zero there that reads as data.
-@noinline function _checkslotlayers(layers)
-    bad = [String(n) for (n, A) in layers if !(eltype(A) <: AbstractFloat)]
+# A phantom slot holds the layer's fill value; a layer that declares none would
+# leave a zero there that reads as data.
+@noinline function _checkslotlayers(layers, fills)
+    bad = [String(n) for (n, _) in layers if fills[String(n)] === nothing]
     isempty(bad) && return nothing
     throw(ArgumentError(
-        "`ranges_count = :structural` across pentagon phantoms keeps a NaN-filled " *
-        "slot for each phantom, and the layers " * join(bad, ", ") * " are not " *
-        "floating point. Convert them, or write with `ranges_count = :existence`."))
+        "`ranges_count = :structural` across pentagon phantoms keeps a slot for " *
+        "each phantom, holding the layer's fill value, and the layers " *
+        join(bad, ", ") * " declare none. Pass `fill_value` (a value no cell " *
+        "holds, such as 0 or 255 for a class layer; a Bool mask has no spare " *
+        "value, so store it as UInt8 0/1 with fill 255), or write with " *
+        "`ranges_count = :existence`."))
+end
+
+# The CF attribute a producer names its no-data value with, read off a layer's
+# metadata when `fill_value` does not say.
+const FILLVALUE_ATTR = "_FillValue"
+
+# Each layer's fill value, by name: what `fill_value` asks for — one value for
+# every layer, or a `Dict`/`NamedTuple` by layer name — else the layer's
+# `_FillValue` metadata, else NaN for a float layer and nothing for any other.
+_layerfills(layers, fill_value) = Dict{String,Any}(String(name) =>
+    _layerfill(String(name), eltype(A), _requestedfill(fill_value, String(name), A))
+    for (name, A) in layers)
+
+_requestedfill(::Nothing, name, A) = _metafill(A)
+_requestedfill(f::AbstractDict, name, A) =
+    haskey(f, name) ? f[name] : haskey(f, Symbol(name)) ? f[Symbol(name)] : _metafill(A)
+_requestedfill(f::NamedTuple, name, A) = get(f, Symbol(name), _metafill(A))
+_requestedfill(f, name, A) = f
+
+_metafill(A) = get(_attrs(DD.metadata(A)), FILLVALUE_ATTR, nothing)
+
+# The fill is converted to the layer's own type, so the store declares what the
+# array really holds. A layer that holds `missing` needs one to write it as.
+function _layerfill(name, ET, requested)
+    T = nonmissingtype(ET)
+    if requested === nothing
+        T <: AbstractFloat && return T(NaN)
+        T === ET && return nothing
+        throw(ArgumentError(
+            "layer $(repr(name)) holds `missing` and has element type $T, which " *
+            "has no NaN to write it as. Pass `fill_value` (a value no cell holds, " *
+            "such as 0 or 255 for a class layer), or set `_FillValue` in the " *
+            "layer's metadata."))
+    end
+    if requested isa AbstractFloat && isnan(requested)
+        T <: AbstractFloat && return T(NaN)
+        throw(ArgumentError(
+            "layer $(repr(name)) has element type $T, which has no NaN; its " *
+            "`fill_value` has to be a $T."))
+    end
+    requested isa Number || throw(ArgumentError(
+        "the fill value of layer $(repr(name)) is a number, not $(repr(requested))"))
+    v = try
+        convert(T, requested)
+    catch err
+        err isa InexactError || rethrow()
+        throw(ArgumentError("the fill value $(repr(requested)) of layer " *
+            "$(repr(name)) is not a $T."))
+    end
+    return v
 end
 
 _coordinatename(::RangesEncoding) = CELL_RANGES_ARRAY
