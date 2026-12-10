@@ -41,7 +41,12 @@ DGG.IGeo7.z7_string(cell)                # "000102245"
 Z7Cell("000102245") == cell              # true
 parent(sys, cell)                        # Z7Cell("00010224")
 DGG.children(sys, cell)                  # 7 children (pentagon chains have fewer)
-DGG.neighbors(grid, cell)                # 6 (5 at a pentagon)
+DGG.ancestor(sys, cell, 4)               # jump directly to a coarser level (O(1) bit ops)
+DGG.descendants(sys, cell, 9)            # canonically sorted children at target level
+DGG.neighbors(grid, cell)                # 6 (5 at a pentagon, clipped without padding)
+DGG.neighbors(grid, cell, 2)             # disc of rings 1..2 (ring(grid, cell, k) for shell k; use init = eltype(grid)[] if concatenating)
+DGG.rawid(cell)                          # packed UInt64; cast back via Z7Cell(raw)
+DGG.IGeo7.z7_to_mono(DGG.rawid(cell))    # base-7 monotonic slot index (inverse: mono_to_z7)
 
 import GeometryOps as GO
 GO.GeographicFromUnitSphere()(DGG.cell_centroid(grid, cell))   # (26.746, 58.342)
@@ -49,17 +54,25 @@ GO.transform(GO.GeographicFromUnitSphere(), DGG.cell_polygon(grid, cell))
 ```
 
 `cell_centroid` and `cell_polygon` return unit-sphere points, so convert them with
-`GO.GeographicFromUnitSphere()` as above. Areas are in steradians.
+`GO.GeographicFromUnitSphere()` as above. Areas are in steradians. Note the
+**`UInt64` signedness trap**: base cells `8`–`11` set bit 63 (`> typemax(Int64)`), so
+if Parquet/SQL readers hand back `Int64`, recover raw bits via
+`reinterpret(UInt64, ids)` rather than integer casting.
 
 ## A region as a target
 
 ```julia
 using Extents                            # any GeoInterface geometry works too
-cells  = DGG.query(grid, DGG.Intersects(Extents.Extent(X = (26.0, 27.5), Y = (58.0, 58.8))))
-target = DGG.CellVector(sys, 7, sort(cells))   # 155 cells, sorted, one level
+cells     = DGG.query(grid, DGG.Intersects(Extents.Extent(X = (26.0, 27.5), Y = (58.0, 58.8))))
+target    = DGG.CellVector(sys, 7, cells)         # query returns sorted, unique IDs (155 cells)
+cells_dim = DGG.Cells(DGG.CellLookup(target))     # canonical DimArray/DimStack spatial axis
 ```
 
-`query` returns a `Vector{Z7Cell}`. Sort it before building a `CellVector`.
+`query` already returns sorted, unique `Vector{Z7Cell}` IDs; only external ID lists
+need sorting and deduplication before building `CellVector`. Always wrap `CellVector`
+in `DGG.Cells(DGG.CellLookup(target))` when constructing custom axes for `dggwrite` —
+passing a bare `DGG.Cells(target)` creates a `Sampled` lookup that `dggwrite` refuses
+with `DGGSFormatError: noncanonical_cell_axis`.
 
 ## Regridding a raster onto IGEO7
 
@@ -86,6 +99,14 @@ A2 = DGG.regrid(raster, plan)            # reuse the weights for more fields
 - Non-spatial dimensions are kept: a `(X, Y, Ti)` cube becomes `(Cells, Ti)`.
 - **`regrid` drops the array name.** Name the result before writing it, or the
   store layer is called `layer`: `A = DD.rebuild(A; name = :elevation)`.
+- **GDAL 3 axis order & high-resolution projected rasters:** `IGeo7System()` strictly
+  takes `(lon, lat)` WGS84 degrees, whereas GDAL 3 defaults `EPSG:4326` to
+  `(lat, lon)` unless traditional axis order is forced
+  (`ArchGDAL.maybesetaxisorder!(sr, :trad)`). For fine projected national rasters
+  (e.g. 10 m COGs at level 14), converting sorted descendant centroids to the
+  raster CRS once and reading tile-aligned windows is far faster than
+  polygon-projected `Conservative()`, and upward aggregation across equal-area IGEO7
+  levels preserves area-weighted means.
 - Missing-data policies, lazy execution and weight caching: see
   `lib/GlobalRegridding/README.md`.
 
@@ -117,6 +138,25 @@ written by `dggwrite` and checked by `dggread`:
 
 The xdggs coordinate attributes are written too (`grid_name`, `level`,
 `igeo7_dggs_vert0_lon`, `igeo7_wgs84_geodetic_conversion = true`).
+
+### Multi-resolution umbrella stores & streaming writes
+
+Each Zarr group holds one refinement level, so multi-resolution projects place
+per-level groups under one umbrella root (`domain.zarr/res07/`, ..., `res14/`, where
+e.g. each `res07` parent equals one `7^7 = 823,543`-slot chunk at `res14`), and keep
+model outputs in a separate Zarr store copying `cell_id_ranges` so covariates stay
+read-only. If writing chunk-by-chunk via `Zarr.jl` v0.10 + `DGG.StoreSnapshot` /
+`encode!` because the full level exceeds RAM, keep four traps in mind:
+
+- `length(manifest)` is total cell count (`N`), whereas `length(manifest.firstids)`
+  (or `DGG.nchunks(manifest)`) is chunk count (`n_chunks`).
+- `cell_id_ranges` and `cell_chunk_manifest` have `(R, 2)` C-order shape in Zarr/Python
+  attrs (`ArrayEntry.shape`), so create/write them as `(2, R)` (`permutedims(...)`) in
+  Julia `Zarr.jl`.
+- `Zarr.BloscCompressor(cname="zstd", clevel=3, shuffle=1)` expects integer `shuffle=1`
+  (not `Bool`), and array chunk dimensions sit on `arr.metadata.chunks`.
+- Updating group metadata via `Zarr.writeattrs` requires `Zarr.ZarrFormat(2)`
+  (not `Zarr.ZarrFormat{2}()`).
 
 ## Ranges: structural vs existence
 
@@ -192,7 +232,14 @@ DD.metadata(st)["parameter_notes"]          # non-empty = the store's placement/
 
 - Local paths, `Zarr.ZGroup`, public `gs://` (over HTTPS) and `s3://` (with
   `using AWSS3`) all work.
-- Stores written by z7py / xdggs-dggrid4py read directly, dense or ranges.
+- Stores written by `z7py` / `xdggs-dggrid4py` read directly, dense or ranges.
+- Metadata comes from `DimensionalData` (`DD.metadata`, not `DGG.metadata`); use
+  `DGG.dggread(path; validate = :strict)` to self-check newly written or modified stores.
+- **Python interop (`z7_xarray_paper.z7_zarr.open_dataset(path, decode=True)`):**
+  `ds.attrs["dggs"]` holds DGGS Convention v1 keys (`name`, `refinement_level`,
+  `dggs_vert0_lon`), while `ds["cell_ids"].attrs` holds `xdggs` keys (`grid_name`,
+  `level`, `igeo7_dggs_vert0_lon`). Note `cell_chunk_manifest` also appears as an
+  extra variable in `ds.data_vars`.
 - Data stay lazy; the axis is pure arithmetic over the ranges array.
 
 ## Limits and errors to expect
